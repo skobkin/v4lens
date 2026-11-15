@@ -136,7 +136,7 @@ func TestSanitizedProbeIntervalClamp(t *testing.T) {
 	}
 
 	for in, want := range cases {
-		got := Prefs{ProbeIntervalSeconds: in}.sanitized().ProbeIntervalSeconds
+		got := Prefs{ProbeIntervalSeconds: in}.Sanitized().ProbeIntervalSeconds
 		if got != want {
 			t.Fatalf("sanitized(%d) = %d, want %d", in, got, want)
 		}

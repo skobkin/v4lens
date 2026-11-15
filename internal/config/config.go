@@ -86,12 +86,12 @@ func (s *Store) Load() (Prefs, error) {
 		return Prefs{}, fmt.Errorf("parse config %s: %w", s.path, err)
 	}
 
-	return prefs.sanitized(), nil
+	return prefs.Sanitized(), nil
 }
 
 // Save writes prefs atomically with 0600 permissions.
 func (s *Store) Save(prefs Prefs) error {
-	data, err := yaml.Marshal(prefs.sanitized())
+	data, err := yaml.Marshal(prefs.Sanitized())
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
@@ -107,13 +107,13 @@ func (s *Store) Save(prefs Prefs) error {
 // value is missing or unusable.
 const DefaultProbeIntervalSeconds = 2
 
-// maxProbeIntervalSeconds caps the probe period so a stray config value
+// MaxProbeIntervalSeconds caps the probe period so a stray config value
 // cannot silently disable usage detection.
-const maxProbeIntervalSeconds = 300
+const MaxProbeIntervalSeconds = 300
 
-// sanitized normalizes user-editable free-form fields so the rest of the
+// Sanitized normalizes user-editable free-form fields so the rest of the
 // application can rely on sane values.
-func (p Prefs) sanitized() Prefs {
+func (p Prefs) Sanitized() Prefs {
 	if p.LogLevel == "" {
 		p.LogLevel = "info"
 	}
@@ -122,8 +122,8 @@ func (p Prefs) sanitized() Prefs {
 		p.ProbeIntervalSeconds = DefaultProbeIntervalSeconds
 	}
 
-	if p.ProbeIntervalSeconds > maxProbeIntervalSeconds {
-		p.ProbeIntervalSeconds = maxProbeIntervalSeconds
+	if p.ProbeIntervalSeconds > MaxProbeIntervalSeconds {
+		p.ProbeIntervalSeconds = MaxProbeIntervalSeconds
 	}
 
 	if p.Defaults == nil {

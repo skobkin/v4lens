@@ -104,27 +104,28 @@ func newHarness(t *testing.T, seed map[string]string) *harness {
 	return h
 }
 
+// openBackend is the shared fake-backend opener for every harness app: it
+// consults the per-key fakeMutators and registers the backend by key.
+func (h *harness) openBackend(id domain.DeviceIdentity) (device.Handle, error) {
+	opts := fakeOptions()
+
+	if mut := h.fakeMutators[id.Key]; mut != nil {
+		mut(&opts)
+	}
+
+	b := fakebackend.New(opts)
+	h.backends[id.Key] = b
+
+	return b, nil
+}
+
 func (h *harness) mustNew() *App {
 	t := h.t
 
-	backends := h.backends
-
 	app, err := New(Options{
-		Config:   h.cfg,
-		Profiles: h.stores,
-		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
-			opts := fakeOptions()
-
-			if mut := h.fakeMutators[id.Key]; mut != nil {
-				mut(&opts)
-			}
-
-			b := fakebackend.New(opts)
-
-			backends[id.Key] = b
-
-			return b, nil
-		},
+		Config:      h.cfg,
+		Profiles:    h.stores,
+		OpenBackend: h.openBackend,
 	})
 	if err != nil {
 		t.Fatal(err)

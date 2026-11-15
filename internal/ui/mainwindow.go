@@ -69,7 +69,12 @@ type MainWindow struct {
 	preview    *preview.Manager
 	previewWin *PreviewWindow
 
-	tray       desktop.App
+	tray desktop.App
+
+	// lastTrayIcon is the mark applyTrayIcon last published (UI-goroutine
+	// only) — identical marks are not re-sent to the panel.
+	lastTrayIcon fyne.Resource
+
 	dirs       platform.Dirs
 	background bool // started with --background (main window hidden)
 
@@ -324,6 +329,7 @@ func (m *MainWindow) previewDevice(key string) {
 	}
 
 	m.previewWin = NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
+	m.previewWin.onStopped = m.app.NudgeStatusMonitor
 	m.previewWin.Show(key)
 	m.app.NudgeStatusMonitor()
 }
@@ -467,13 +473,15 @@ func (m *MainWindow) updateStatusDot() {
 
 		switch {
 		case !d.Connected || d.Status == domain.StatusDisconnected:
-			text = "Disconnected"
+			text = domain.StatusDisconnected.String()
 		case d.Status == domain.StatusBusy:
 			name, text = theme.ColorNameWarning, busyLabel(d)
 		case d.Status == domain.StatusPreviewing:
-			name, text = theme.ColorNamePrimary, "Previewing"
+			name = theme.ColorNamePrimary
+			text = d.Status.String()
 		default:
-			name, text = theme.ColorNameSuccess, "Available"
+			name = theme.ColorNameSuccess
+			text = d.Status.String()
 		}
 	}
 
@@ -483,13 +491,14 @@ func (m *MainWindow) updateStatusDot() {
 }
 
 // busyLabel renders the busy state with the best-effort holder process
-// name (resolved in the app layer — never on the UI thread).
+// name (resolved in the app layer — never on the UI thread). The plain
+// label comes from the domain vocabulary, not a UI-local copy.
 func busyLabel(d app.DeviceView) string {
 	if d.BusyHolder == "" {
-		return "Busy"
+		return d.Status.String()
 	}
 
-	return "Busy · " + d.BusyHolder
+	return d.Status.String() + " · " + d.BusyHolder
 }
 
 // refreshProfiles reloads the profile list and the default marker.

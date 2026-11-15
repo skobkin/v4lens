@@ -65,13 +65,11 @@ func (m *Manager) StopKey(key string) {
 	}
 }
 
-// StreamingKeys returns the device keys whose pipeline currently holds the
-// streaming lane or is suspended for a format reconfiguration (StateStreaming
-// or StateFrozen). The status monitor suppresses node probing for these
-// devices — a probe would report EBUSY against V4Lens's own stream. Pipeline
-// state, not the active flag, is the source: state is set optimistically
-// before the stream fd opens, so an in-flight own-stream setup suppresses
-// probing too.
+// StreamingKeys returns the device keys with a live own preview or one
+// suspended for a format reconfiguration (StateStreaming, StateFrozen) —
+// the set the app layer claims as Previewing. Pipeline state, not the
+// active flag, is the source: state is set optimistically before the
+// stream fd opens, so an in-flight own-stream setup counts too.
 func (m *Manager) StreamingKeys() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,6 +78,28 @@ func (m *Manager) StreamingKeys() []string {
 
 	for key, p := range m.pipelines {
 		if st, _ := p.State(); st == StateStreaming || st == StateFrozen {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys
+}
+
+// HeldKeys returns the device keys whose pipeline still holds the capture
+// lane: streaming, frozen (the resume would race a probe), and errored or
+// unsupported pipelines (a mid-run failure leaves the stream fd, STREAMON
+// and MMAP buffers held — the pipeline releases them only on Stop). The
+// status monitor suppresses node probing for these devices — a probe
+// would report EBUSY against V4Lens's own stream.
+func (m *Manager) HeldKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var keys []string
+
+	for key, p := range m.pipelines {
+		switch st, _ := p.State(); st {
+		case StateStreaming, StateFrozen, StateError, StateUnsupported:
 			keys = append(keys, key)
 		}
 	}

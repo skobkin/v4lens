@@ -30,6 +30,11 @@ type PreviewWindow struct {
 	active func(ctx context.Context, key string) (domain.CaptureConfig, error)
 	log    *slog.Logger
 
+	// onStopped, when set, runs on the teardown goroutine after the
+	// pipeline has been stopped: the app layer re-resolves device status
+	// immediately instead of waiting a full probe interval.
+	onStopped func()
+
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.
 	Dispatch func(fn func())
 
@@ -322,6 +327,10 @@ func (w *PreviewWindow) shutdown() {
 		go func() {
 			w.mgr.StopKey(key)
 			w.log.Debug("preview stopped", "device", key)
+
+			if w.onStopped != nil {
+				w.onStopped()
+			}
 		}()
 	})
 }

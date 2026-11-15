@@ -74,3 +74,65 @@ func TestManagerStreamingKeys(t *testing.T) {
 		t.Fatalf("keys after StopKey = %v, want nil", got)
 	}
 }
+
+// TestManagerHeldKeys: probe suppression reports every pipeline that still
+// holds the capture lane — streaming/frozen like StreamingKeys, and also
+// failed pipelines whose stream fd stays held until Stop.
+func TestManagerHeldKeys(t *testing.T) {
+	op := newFakeOpener()
+	m := NewManager(op.open, nil)
+
+	if got := m.HeldKeys(); got != nil {
+		t.Fatalf("empty manager held = %v, want nil", got)
+	}
+
+	// Created but never started: holds nothing.
+	_ = m.PipelineFor("dev-a")
+
+	if got := m.HeldKeys(); got != nil {
+		t.Fatalf("idle pipeline held = %v, want nil", got)
+	}
+
+	p := m.PipelineFor("dev-b")
+	p.renderEvery = 5 * time.Millisecond
+
+	if err := p.Start(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = op.waitOpened(t)
+
+	if got := m.HeldKeys(); len(got) != 1 || got[0] != "dev-b" {
+		t.Fatalf("streaming held = %v, want [dev-b]", got)
+	}
+
+	resume, owned, err := m.SuspendForReconfigure(context.Background(), "dev-b")
+	if err != nil || !owned || resume == nil {
+		t.Fatalf("suspend: owned=%v err=%v", owned, err)
+	}
+
+	waitState(t, p, StateFrozen)
+
+	if got := m.HeldKeys(); len(got) != 1 || got[0] != "dev-b" {
+		t.Fatalf("frozen held = %v, want [dev-b]", got)
+	}
+
+	if rerr := resume(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); rerr != nil {
+		t.Fatalf("resume: %v", rerr)
+	}
+
+	// resume flips the state synchronously (startGeneration).
+	if st, _ := p.State(); st != StateStreaming {
+		t.Fatalf("state after resume = %v, want Streaming", st)
+	}
+
+	if got := m.HeldKeys(); len(got) != 1 || got[0] != "dev-b" {
+		t.Fatalf("held after resume = %v, want [dev-b]", got)
+	}
+
+	m.StopKey("dev-b")
+
+	if got := m.HeldKeys(); got != nil {
+		t.Fatalf("held after StopKey = %v, want nil", got)
+	}
+}

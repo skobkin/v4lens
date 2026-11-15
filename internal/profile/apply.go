@@ -229,14 +229,31 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 		}
 	case errors.Is(err, domain.ErrBusy):
 		// EBUSY from an external owner: record and continue with controls.
+		// Never leave our own preview suspended when the transaction did
+		// not succeed — resume with the just-read configuration; the
+		// restart may itself fail while the external owner holds the lane,
+		// and resumeStream records that failure.
+		msg := resumeStream(ctx, resume, current, "")
+		if msg != "" {
+			msg = "; " + msg
+		}
+
 		return current, CaptureOutcome{
 			Attempted: true,
 			Status:    StepSkipped,
-			Reason:    "device busy — capture configuration held by another application",
+			Reason:    "device busy — capture configuration held by another application" + msg,
 		}
 	default:
+		// Same rule: a failed transaction must not leave the preview frozen
+		// for a reconfiguration that never happened.
+		msg := resumeStream(ctx, resume, current, "")
+		if msg != "" {
+			msg = err.Error() + "; " + msg
+		} else {
+			msg = err.Error()
+		}
 
-		return domain.CaptureConfig{}, CaptureOutcome{Attempted: true, Status: StepFailed, Reason: err.Error()}
+		return domain.CaptureConfig{}, CaptureOutcome{Attempted: true, Status: StepFailed, Reason: msg}
 	}
 }
 

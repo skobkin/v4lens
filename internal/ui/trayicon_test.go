@@ -27,6 +27,9 @@ func TestTrayIconAggregate(t *testing.T) {
 	}{
 		{"no devices", nil, "", true},
 		{"disconnected only", []app.DeviceView{trayDevice(domain.StatusDisconnected, false)}, "", true},
+		// A probe-gone device is still present until the scanner
+		// corroborates: connected keeps the tray green (D018).
+		{"probe-gone but still connected", []app.DeviceView{trayDevice(domain.StatusDisconnected, true)}, "camera-available.svg", false},
 		{"available", []app.DeviceView{trayDevice(domain.StatusAvailable, true)}, "camera-available.svg", false},
 		{"previewing", []app.DeviceView{trayDevice(domain.StatusPreviewing, true)}, "camera-previewing.svg", false},
 		{"busy wins over previewing", []app.DeviceView{

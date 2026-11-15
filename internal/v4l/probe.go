@@ -46,15 +46,15 @@ func ProbeBusy(node string) error {
 
 // classifyProbeErr maps kernel probe errors onto the domain sentinels;
 // unknown errors (including EACCES) pass through unchanged so callers keep
-// the previous state instead of guessing.
+// the previous state instead of guessing. The busy classification is the
+// package-wide wrapBusy rule, so operation evidence and probe evidence
+// stay consistent.
 func classifyProbeErr(err error) error {
 	switch {
-	case IsBusy(err):
-		return fmt.Errorf("%w: %w", domain.ErrBusy, err)
 	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENODEV):
 		return fmt.Errorf("%w: %w", domain.ErrDisconnected, err)
 	default:
 
-		return err
+		return wrapBusy(err)
 	}
 }

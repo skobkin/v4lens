@@ -45,29 +45,16 @@ func statusOfLocked(e *devEntry, streaming map[string]bool) domain.DeviceStatus 
 
 // noteCaptureOutcome translates a profile capture outcome into busy/free
 // evidence: an attempted-but-skipped capture step is external-owner EBUSY,
-// an applied step proves the lane was free.
+// an attempted-and-applied step proves the lane was free. The Attempted
+// guard keeps a zero-value outcome (StepApplied is the zero status) from
+// silently clearing real evidence.
 func (a *App) noteCaptureOutcome(key string, out profile.CaptureOutcome) {
 	switch {
 	case out.Attempted && out.Status == profile.StepSkipped:
 		a.noteBusy(key)
-	case out.Status == profile.StepApplied:
+	case out.Attempted && out.Status == profile.StepApplied:
 		a.noteFree(key)
 	}
-}
-
-// statusMonitor periodically resolves device statuses and publishes
-// DevicesChanged when one changes. It probes connected, non-previewing
-// devices with no in-flight capture transaction and a single-planar capture
-// node, using the verified no-op probe (G_FMT → identical S_FMT, D013/
-// D014); probing our own streaming or reconfiguring devices would EBUSY
-// against ourselves.
-type statusMonitor struct {
-	nudge chan struct{}
-}
-
-// newStatusMonitor builds the monitor (not yet running).
-func newStatusMonitor() *statusMonitor {
-	return &statusMonitor{nudge: make(chan struct{}, 1)}
 }
 
 // startMonitor launches the monitor loop; it halts on App.stopCh.
@@ -82,7 +69,10 @@ func (a *App) startMonitor() {
 
 // runStatusMonitor waits for the cycle timer, a nudge or shutdown, then
 // resolves. The timer is rebuilt every iteration so a probe-interval
-// preference change applies without ticker resets.
+// preference change applies without ticker resets. Changes are published
+// against the last published view (see publishDevices), so a preview
+// lifecycle transition that completes between cycles is still published
+// by the next cycle that runs.
 func (a *App) runStatusMonitor() {
 	for {
 		timer := time.NewTimer(probeIntervalOf(a.Prefs()))
@@ -93,7 +83,7 @@ func (a *App) runStatusMonitor() {
 
 			return
 		case <-timer.C:
-		case <-a.monitor.nudge:
+		case <-a.nudge:
 			timer.Stop()
 		}
 
@@ -101,33 +91,36 @@ func (a *App) runStatusMonitor() {
 	}
 }
 
-// probeTarget is one device to probe this cycle.
+// probeTarget is one device to probe this cycle. entry pins the exact
+// devEntry the snapshot referred to, so a device that vanished and
+// reappeared mid-cycle (fresh entry) is never stamped with a stale probe
+// result.
 type probeTarget struct {
-	key  string
-	node string
+	key   string
+	node  string
+	entry *devEntry
 }
 
 // resolveStatuses runs one resolution cycle: snapshot candidates, probe
-// them sequentially, resolve holder names, publish actual changes only.
+// them, refresh holder names, then publish against the last published
+// view set (actual changes only).
 func (a *App) resolveStatuses() {
-	// Lock order: streaming keys BEFORE a.mu.
-	streaming := a.streamingSet()
+	// Lock order: activity sets BEFORE a.mu.
+	held := a.heldSet()
 
 	a.mu.Lock()
-
-	before := make(map[string]domain.DeviceStatus, len(a.devices))
 
 	var candidates []probeTarget
 
 	for key, e := range a.devices {
-		before[key] = statusOfLocked(e, streaming)
-
-		if !e.probeCandidate() || streaming[key] {
+		// A pipeline that still holds the lane (including a failed one
+		// that never released its fd) must not be probed.
+		if !e.probeCandidate() || held[key] {
 			continue
 		}
 
 		if ep := e.identity.CaptureEndpoint(); ep != nil {
-			candidates = append(candidates, probeTarget{key: key, node: ep.Node})
+			candidates = append(candidates, probeTarget{key: key, node: ep.Node, entry: e})
 		}
 	}
 
@@ -136,38 +129,7 @@ func (a *App) resolveStatuses() {
 	a.probeCandidates(candidates)
 	a.resolveHolders()
 
-	// Re-fetch the streaming set: the preview lifecycle may have moved
-	// while probing.
-	streaming = a.streamingSet()
-
-	a.mu.Lock()
-
-	var changed []string
-
-	views := make([]DeviceView, 0, len(a.devices))
-
-	for key, e := range a.devices {
-		status := statusOfLocked(e, streaming)
-
-		if status != before[key] {
-			changed = append(changed, key)
-
-			a.log.Info("device state changed", "device", key, "status", status.String())
-		}
-
-		views = append(views, DeviceView{
-			Identity:   e.identity,
-			Status:     status,
-			Connected:  e.connected,
-			BusyHolder: e.holder,
-		})
-	}
-
-	a.mu.Unlock()
-
-	if len(changed) > 0 {
-		a.bus.Publish(DevicesChanged{Devices: views})
-	}
+	a.publishDevices()
 }
 
 // probeCandidate reports whether this entry should be probed this cycle:
@@ -183,6 +145,22 @@ func (e *devEntry) probeCandidate() bool {
 	return ep != nil && ep.CaptureCaps.SinglePlanar
 }
 
+// probeStillValid re-checks one snapshotted candidate immediately before
+// the detached probe runs. The cycle snapshot can be seconds old: a
+// capture transaction or an own-stream start that began after it must not
+// be probed (the probe's identical-value S_FMT write-back would race the
+// device-global capture format), and a device that vanished and
+// reappeared must not receive the old entry's result.
+func (a *App) probeStillValid(t probeTarget) bool {
+	// Lock order: activity sets BEFORE a.mu.
+	held := a.heldSet()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.devices[t.key] == t.entry && t.entry.probeCandidate() && !held[t.key]
+}
+
 // probeCandidates probes each candidate and applies the classification:
 // free → clear evidence, EBUSY → sticky busy, vanished node → Disconnected
 // until the scanner corroborates, anything else → keep the previous state.
@@ -192,13 +170,17 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 	}
 
 	for _, c := range candidates {
+		if !a.probeStillValid(c) {
+			continue
+		}
+
 		err := a.opts.ProbeBusy(c.node)
 
 		a.mu.Lock()
 		e := a.devices[c.key]
 
-		// Re-check presence: the device may have disappeared mid-cycle.
-		if e != nil && e.connected {
+		// Re-check presence: the device may have disappeared mid-probe.
+		if e != nil && e == c.entry && e.connected {
 			switch {
 			case err == nil:
 				e.busy = false
@@ -220,8 +202,12 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 	}
 }
 
-// resolveHolders fills in missing holder process names for busy devices.
-// Runs on the monitor goroutine — never on the UI thread.
+// resolveHolders refreshes the diagnostic holder process names of ALL
+// busy devices every cycle. Rescanning (instead of filling only empty
+// names) keeps the displayed holder current when the holding process
+// changes while the device stays continuously busy; publishDevices diffs
+// the resulting views, so a changed name is republished. Runs on the
+// monitor goroutine — never on the UI thread.
 func (a *App) resolveHolders() {
 	if a.opts.Holders == nil {
 		return
@@ -232,7 +218,7 @@ func (a *App) resolveHolders() {
 	nodes := make(map[string]string)
 
 	for key, e := range a.devices {
-		if e.connected && e.sess != nil && e.busy && e.holder == "" {
+		if e.connected && e.sess != nil && e.busy {
 			if ep := e.identity.CaptureEndpoint(); ep != nil {
 				nodes[key] = ep.Node
 			}

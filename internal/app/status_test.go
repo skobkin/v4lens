@@ -44,26 +44,19 @@ func (f *fakeActivity) StreamingKeys() []string {
 	return f.keys
 }
 
+func (f *fakeActivity) HeldKeys() []string {
+	return f.keys
+}
+
 // newApp builds a second App over the harness stores with extra options,
 // re-subscribing the harness event channel to it.
 func (h *harness) newApp(mutate func(*Options)) *App {
 	t := h.t
 
 	a, err := New(Options{
-		Config:   h.cfg,
-		Profiles: h.stores,
-		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
-			opts := fakeOptions()
-
-			if mut := h.fakeMutators[id.Key]; mut != nil {
-				mut(&opts)
-			}
-
-			b := fakebackend.New(opts)
-			h.backends[id.Key] = b
-
-			return b, nil
-		},
+		Config:      h.cfg,
+		Profiles:    h.stores,
+		OpenBackend: h.openBackend,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,6 +200,110 @@ func TestOpEvidenceStickyBusy(t *testing.T) {
 
 	if dc.Devices[0].BusyHolder != "" {
 		t.Fatalf("holder without Holders func = %q, want empty", dc.Devices[0].BusyHolder)
+	}
+}
+
+// TestOpBusyHolderGetsPublished: when the busy evidence arrives from an
+// operation (no status flip left for the monitor cycle), the resolved
+// holder detail must still be published — publishDevices diffs the full
+// view, so the holder fill republishes even though the status stays Busy.
+func TestOpBusyHolderGetsPublished(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{result: busyProbeErr()}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	// Operation evidence, then the nudge: the cycle re-confirms busy and
+	// resolves the holder.
+	h.app.noteBusy(testKey)
+	h.app.NudgeStatusMonitor()
+
+	deadline := time.After(2 * time.Second)
+
+	for {
+		select {
+		case ev := <-h.events:
+			dc, ok := ev.(DevicesChanged)
+			if !ok {
+				continue
+			}
+
+			for _, dv := range dc.Devices {
+				if dv.Identity.Key == testKey && dv.Status == domain.StatusBusy && dv.BusyHolder == "obs" {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("holder detail never published for operation-evidence busy")
+		}
+	}
+}
+
+// TestPreviewTransitionPublishes: a preview lifecycle transition that
+// completes between monitor cycles must still be published — the monitor
+// (and every publisher) diffs against the last published view, not an
+// intra-cycle snapshot.
+func TestPreviewTransitionPublishes(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	activity := &fakeActivity{}
+
+	h.app = h.newApp(func(o *Options) {
+		o.Activity = activity
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	// Own stream opens while no cycle is running: Previewing must reach
+	// the UI on the next resolution (nudge or periodic tick).
+	activity.keys = []string{testKey}
+	h.app.noteFree(testKey)
+
+	h.awaitDeviceStatus(domain.StatusPreviewing, time.Second)
+
+	// And the reverse transition, resolved by a monitor cycle.
+	activity.keys = nil
+	h.app.NudgeStatusMonitor()
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+}
+
+// TestUpdatePrefsSanitizesProbeInterval: the live preference path must
+// clamp like the file-load path, so a stray value cannot disable usage
+// detection for the session.
+func TestUpdatePrefsSanitizesProbeInterval(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	if err := h.app.UpdatePrefs(config.Prefs{ProbeIntervalSeconds: 100000}); err != nil {
+		t.Fatalf("update prefs: %v", err)
+	}
+
+	if got := h.app.Prefs().ProbeIntervalSeconds; got != config.MaxProbeIntervalSeconds {
+		t.Fatalf("probe interval = %d, want clamped %d", got, config.MaxProbeIntervalSeconds)
 	}
 }
 

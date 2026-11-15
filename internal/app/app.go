@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -18,19 +19,26 @@ import (
 const DefaultScanInterval = 2 * time.Second
 
 // DefaultProbeInterval is the device usage probe period used when the
-// preference is unset.
-const DefaultProbeInterval = 2 * time.Second
+// preference is unset. Derived from the config default so the two cannot
+// drift.
+const DefaultProbeInterval = config.DefaultProbeIntervalSeconds * time.Second
 
 // DefaultNotifyCooldown is the per-device minimum spacing between repeated
 // apply-issue publications, so persistent failures cannot spam.
 const DefaultNotifyCooldown = time.Minute
 
-// StreamActivity reports which device keys V4Lens itself currently streams
-// (or holds suspended for reconfiguration). Production: preview.Manager.
-// The status monitor suppresses node probing for these devices — a probe
-// would EBUSY against our own stream.
+// StreamActivity reports which device keys V4Lens's preview pipelines
+// occupy. Production: preview.Manager.
 type StreamActivity interface {
+	// StreamingKeys reports keys with a live own preview (or one suspended
+	// for reconfiguration) — the set the app layer claims as Previewing.
 	StreamingKeys() []string
+
+	// HeldKeys reports keys whose pipeline still holds the capture lane,
+	// including failed pipelines that never released their stream fd. The
+	// status monitor suppresses node probing for these — a probe would
+	// EBUSY against our own stream.
+	HeldKeys() []string
 }
 
 // Options builds the App.
@@ -76,7 +84,14 @@ type App struct {
 	scanner *device.Scanner
 
 	notifyCooldown time.Duration
-	monitor        *statusMonitor
+
+	// nudge wakes the status monitor for an immediate re-resolution.
+	nudge chan struct{}
+
+	// lastViews is the most recently PUBLISHED view per device key. Every
+	// publisher diffs against it (not against an intra-cycle snapshot), so
+	// transitions that complete between monitor cycles are still published.
+	lastViews map[string]DeviceView
 
 	mu      sync.Mutex
 	devices map[string]*devEntry
@@ -145,7 +160,8 @@ func New(opts Options) (*App, error) {
 		devices:        map[string]*devEntry{},
 		notify:         map[string]time.Time{},
 		notifyCooldown: DefaultNotifyCooldown,
-		monitor:        newStatusMonitor(),
+		nudge:          make(chan struct{}, 1),
+		lastViews:      map[string]DeviceView{},
 		stopCh:         make(chan struct{}),
 	}, nil
 }
@@ -256,7 +272,17 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 	a.mu.Lock()
 
 	if e, ok := a.devices[key]; ok && e.sess != nil {
+		// Already up: the scanner re-corroborated a present device, so
+		// probe-only vanish evidence ends here (D018 — Disconnected until
+		// the scanner corroborates).
+		corroborated := e.gone
+		e.gone = false
+
 		a.mu.Unlock()
+
+		if corroborated {
+			a.publishDevices()
+		}
 
 		return true // already up
 	}
@@ -285,7 +311,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 
 	a.log.Info("device connected", "device", key, "node", h.Node())
 
-	a.bus.Publish(DevicesChanged{Devices: a.Devices()})
+	a.publishDevices()
 	a.refreshSnapshots(key)
 
 	return true
@@ -310,7 +336,53 @@ func (a *App) deviceDisappeared(key string) {
 
 	a.log.Info("device disconnected", "device", key)
 
-	a.bus.Publish(DevicesChanged{Devices: a.Devices()})
+	a.publishDevices()
+}
+
+// publishDevices derives the current device views and publishes
+// DevicesChanged only when the published view set actually differs from
+// the last one (status, holder detail or connectedness per key). All
+// DevicesChanged publishers go through here, so a transition that
+// completes between two monitor cycles is still published by the cycle
+// that first observes it.
+func (a *App) publishDevices() {
+	// Lock order: the streaming set must be fetched BEFORE a.mu — never
+	// nest the activity source's mutex inside the app's.
+	streaming := a.streamingSet()
+
+	a.mu.Lock()
+
+	views := make([]DeviceView, 0, len(a.devices))
+	dirty := len(a.devices) != len(a.lastViews)
+
+	for _, e := range a.devices {
+		v := deviceViewOf(e, streaming)
+		views = append(views, v)
+
+		if old, ok := a.lastViews[v.Identity.Key]; !ok ||
+			old.Status != v.Status || old.Connected != v.Connected || old.BusyHolder != v.BusyHolder {
+			dirty = true
+
+			if old.Status != v.Status {
+				a.log.Info("device state changed", "device", v.Identity.Key, "status", v.Status.String())
+			}
+		}
+	}
+
+	last := make(map[string]DeviceView, len(views))
+
+	for _, v := range views {
+		last[v.Identity.Key] = v
+	}
+
+	sortViews(views)
+	a.lastViews = last
+
+	a.mu.Unlock()
+
+	if dirty {
+		a.bus.Publish(DevicesChanged{Devices: views})
+	}
 }
 
 // Devices returns the current device views (identity + state).
@@ -325,19 +397,26 @@ func (a *App) Devices() []DeviceView {
 	out := make([]DeviceView, 0, len(a.devices))
 
 	for _, e := range a.devices {
-		out = append(out, DeviceView{
-			Identity:   e.identity,
-			Status:     statusOfLocked(e, streaming),
-			Connected:  e.connected,
-			BusyHolder: e.holder,
-		})
+		out = append(out, deviceViewOf(e, streaming))
 	}
+
+	sortViews(out)
 
 	return out
 }
 
-// streamingSet snapshots which device keys V4Lens itself currently streams.
-// Must be called BEFORE taking a.mu (see Devices).
+// deviceViewOf builds one published view from a locked entry.
+func deviceViewOf(e *devEntry, streaming map[string]bool) DeviceView {
+	return DeviceView{
+		Identity:   e.identity,
+		Status:     statusOfLocked(e, streaming),
+		Connected:  e.connected,
+		BusyHolder: e.holder,
+	}
+}
+
+// streamingSet snapshots which device keys V4Lens itself currently streams
+// (the Previewing claim). Must be called BEFORE taking a.mu (see Devices).
 func (a *App) streamingSet() map[string]bool {
 	set := map[string]bool{}
 
@@ -352,9 +431,34 @@ func (a *App) streamingSet() map[string]bool {
 	return set
 }
 
+// heldSet snapshots which device keys V4Lens's pipelines still hold the
+// capture lane for (probe suppression). Must be called BEFORE taking a.mu.
+func (a *App) heldSet() map[string]bool {
+	set := map[string]bool{}
+
+	if a.opts.Activity == nil {
+		return set
+	}
+
+	for _, k := range a.opts.Activity.HeldKeys() {
+		set[k] = true
+	}
+
+	return set
+}
+
+// sortViews orders device views deterministically by stable device key, so
+// repeated publications never reshuffle the UI lists.
+func sortViews(views []DeviceView) {
+	sort.Slice(views, func(i, j int) bool {
+		return views[i].Identity.Key < views[j].Identity.Key
+	})
+}
+
 // noteBusy records EBUSY evidence for one device and republishes the
-// device list when the derived status changed (operation results are the
-// Busy authority, ARCHITECTURE §9).
+// device list (operation results are the Busy authority, ARCHITECTURE §9).
+// The holder detail is re-resolved by the status monitor, which is nudged
+// when the evidence changed.
 func (a *App) noteBusy(key string) {
 	a.mu.Lock()
 	e := a.devices[key]
@@ -375,11 +479,11 @@ func (a *App) noteBusy(key string) {
 
 	a.mu.Unlock()
 
-	if changed {
-		a.bus.Publish(DevicesChanged{Devices: a.Devices()})
-	}
+	a.publishDevices()
 
-	a.NudgeStatusMonitor()
+	if changed {
+		a.NudgeStatusMonitor()
+	}
 }
 
 // noteFree records that an operation succeeded against the capture lane
@@ -394,15 +498,12 @@ func (a *App) noteFree(key string) {
 		return
 	}
 
-	changed := e.busy || e.gone || e.holder != ""
 	e.busy = false
 	e.gone = false
 	e.holder = ""
 	a.mu.Unlock()
 
-	if changed {
-		a.bus.Publish(DevicesChanged{Devices: a.Devices()})
-	}
+	a.publishDevices()
 }
 
 // txnBegin marks a capture transaction in flight on one device (probes are
@@ -435,12 +536,8 @@ func (a *App) txnEnd(key string) {
 // lifecycle changes, finished transactions). Non-blocking; safe before
 // Start and after Stop.
 func (a *App) NudgeStatusMonitor() {
-	if a.monitor == nil {
-		return
-	}
-
 	select {
-	case a.monitor.nudge <- struct{}{}:
+	case a.nudge <- struct{}{}:
 	default:
 	}
 }
@@ -728,6 +825,8 @@ func (a *App) SetDefaultProfile(key, name string) error {
 
 // UpdatePrefs replaces the preferences and persists them.
 func (a *App) UpdatePrefs(prefs config.Prefs) error {
+	prefs = prefs.Sanitized()
+
 	a.mu.Lock()
 	a.prefs = prefs
 	a.mu.Unlock()
