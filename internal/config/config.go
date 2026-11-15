@@ -31,6 +31,10 @@ type Prefs struct {
 	// LogToFile routes logs to the XDG state log file instead of stderr.
 	LogToFile bool `yaml:"log_to_file"`
 
+	// ProbeIntervalSeconds is the device usage probe period (1–300 s).
+	// 0 or a missing key means the default.
+	ProbeIntervalSeconds int `yaml:"probe_interval_seconds"`
+
 	// Defaults maps a stable device key to its default profile name.
 	Defaults map[string]string `yaml:"default_profiles,omitempty"`
 }
@@ -38,12 +42,13 @@ type Prefs struct {
 // Default returns the preference set used when no file exists yet.
 func Default() Prefs {
 	return Prefs{
-		StartWithSystem:   false,
-		ApplyOnStart:      true,
-		NotifyApplyIssues: true,
-		LogLevel:          "info",
-		LogToFile:         true,
-		Defaults:          map[string]string{},
+		StartWithSystem:      false,
+		ApplyOnStart:         true,
+		NotifyApplyIssues:    true,
+		LogLevel:             "info",
+		LogToFile:            true,
+		ProbeIntervalSeconds: DefaultProbeIntervalSeconds,
+		Defaults:             map[string]string{},
 	}
 }
 
@@ -98,11 +103,27 @@ func (s *Store) Save(prefs Prefs) error {
 	return nil
 }
 
+// DefaultProbeIntervalSeconds is the sanitized probe period when the stored
+// value is missing or unusable.
+const DefaultProbeIntervalSeconds = 2
+
+// maxProbeIntervalSeconds caps the probe period so a stray config value
+// cannot silently disable usage detection.
+const maxProbeIntervalSeconds = 300
+
 // sanitized normalizes user-editable free-form fields so the rest of the
 // application can rely on sane values.
 func (p Prefs) sanitized() Prefs {
 	if p.LogLevel == "" {
 		p.LogLevel = "info"
+	}
+
+	if p.ProbeIntervalSeconds <= 0 {
+		p.ProbeIntervalSeconds = DefaultProbeIntervalSeconds
+	}
+
+	if p.ProbeIntervalSeconds > maxProbeIntervalSeconds {
+		p.ProbeIntervalSeconds = maxProbeIntervalSeconds
 	}
 
 	if p.Defaults == nil {

@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
@@ -82,11 +84,19 @@ func newUIFixture(t *testing.T) *uiFixture {
 	return f
 }
 
-// deviceEvent is the synthetic single-device device list.
+// deviceEvent is the synthetic single-device device list (available).
 func (f *uiFixture) deviceEvent() app.DevicesChanged {
+	return f.deviceEventWith(true, domain.StatusAvailable, "")
+}
+
+// deviceEventWith is the synthetic single-device list with an explicit
+// status and busy-holder detail.
+func (f *uiFixture) deviceEventWith(connected bool, status domain.DeviceStatus, holder string) app.DevicesChanged {
 	return app.DevicesChanged{Devices: []app.DeviceView{{
-		Identity:  syntheticIdentity(),
-		Connected: true,
+		Identity:   syntheticIdentity(),
+		Status:     status,
+		Connected:  connected,
+		BusyHolder: holder,
 	}}}
 }
 
@@ -156,6 +166,44 @@ func matchingProfile(name string) *profile.Profile {
 				ID: 0x00980900, Type: domain.TypeInteger, Int: bright,
 			},
 		}},
+	}
+}
+
+// TestStatusDotStates: the context-bar dot + text render the truthful
+// status vocabulary — Available / Previewing / Busy [· holder] /
+// Disconnected (D018).
+func TestStatusDotStates(t *testing.T) {
+	cases := []struct {
+		name      string
+		connected bool
+		status    domain.DeviceStatus
+		holder    string
+		wantColor fyne.ThemeColorName
+		wantText  string
+	}{
+		{"available", true, domain.StatusAvailable, "", theme.ColorNameSuccess, "Available"},
+		{"previewing", true, domain.StatusPreviewing, "", theme.ColorNamePrimary, "Previewing"},
+		{"busy", true, domain.StatusBusy, "", theme.ColorNameWarning, "Busy"},
+		{"busy with holder", true, domain.StatusBusy, "obs", theme.ColorNameWarning, "Busy · obs"},
+		{"gone while connected", true, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
+		{"disconnected", false, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUIFixture(t)
+			m := f.window
+
+			m.onEvent(f.deviceEventWith(tc.connected, tc.status, tc.holder))
+
+			if m.statusText.Text != tc.wantText {
+				t.Fatalf("status text = %q, want %q", m.statusText.Text, tc.wantText)
+			}
+
+			if m.statusDot.name != tc.wantColor {
+				t.Fatalf("dot color = %v, want %v", m.statusDot.name, tc.wantColor)
+			}
+		})
 	}
 }
 

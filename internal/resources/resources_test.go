@@ -13,6 +13,9 @@ import (
 func TestEmbeddedIconsResolve(t *testing.T) {
 	icons := []fyne.Resource{
 		CameraIcon,
+		CameraIconAvailable,
+		CameraIconBusy,
+		CameraIconPreviewing,
 		CrosshairIcon,
 		StarIcon,
 		PowerIcon,
@@ -35,6 +38,26 @@ func TestEmbeddedIconsResolve(t *testing.T) {
 		content := string(r.Content())
 		if !strings.Contains(content, "<svg") || !strings.Contains(content, "</svg>") {
 			t.Fatalf("%s: content does not look like SVG: %.40q", r.Name(), content)
+		}
+	}
+}
+
+// The state-colored tray marks must carry EXPLICIT fills: a fill-less copy
+// would be silently recolored by themed rendering and the state color
+// would disappear (D016/D018 rationale).
+func TestStateIconsHaveExplicitFills(t *testing.T) {
+	cases := []struct {
+		r     fyne.Resource
+		color string
+	}{
+		{CameraIconAvailable, "#3fb950"},
+		{CameraIconBusy, "#d29922"},
+		{CameraIconPreviewing, "#3b82f6"},
+	}
+
+	for _, tc := range cases {
+		if !strings.Contains(string(tc.r.Content()), `fill="`+tc.color+`"`) {
+			t.Fatalf("%s: explicit fill %q missing", tc.r.Name(), tc.color)
 		}
 	}
 }

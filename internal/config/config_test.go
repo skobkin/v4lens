@@ -28,12 +28,13 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	s := NewStore(path)
 
 	prefs := Prefs{
-		StartWithSystem:   true,
-		ApplyOnStart:      false,
-		NotifyApplyIssues: false,
-		LogLevel:          "debug",
-		LogToFile:         false,
-		Defaults:          map[string]string{"dev-key-1": "Low light"},
+		StartWithSystem:      true,
+		ApplyOnStart:         false,
+		NotifyApplyIssues:    false,
+		LogLevel:             "debug",
+		LogToFile:            false,
+		ProbeIntervalSeconds: 10,
+		Defaults:             map[string]string{"dev-key-1": "Low light"},
 	}
 
 	if err := s.Save(prefs); err != nil {
@@ -111,7 +112,33 @@ func TestLoadFillsSanitizedDefaults(t *testing.T) {
 		t.Fatalf("log level = %q, want defaulted %q", prefs.LogLevel, "info")
 	}
 
+	if prefs.ProbeIntervalSeconds != DefaultProbeIntervalSeconds {
+		t.Fatalf("probe interval = %d, want defaulted %d", prefs.ProbeIntervalSeconds, DefaultProbeIntervalSeconds)
+	}
+
 	if prefs.Defaults == nil {
 		t.Fatal("Defaults map must be non-nil after load")
+	}
+}
+
+func TestDefaultProbeInterval(t *testing.T) {
+	if got := Default().ProbeIntervalSeconds; got != DefaultProbeIntervalSeconds {
+		t.Fatalf("default probe interval = %d, want %d", got, DefaultProbeIntervalSeconds)
+	}
+}
+
+func TestSanitizedProbeIntervalClamp(t *testing.T) {
+	cases := map[int]int{
+		0:   DefaultProbeIntervalSeconds,
+		-5:  DefaultProbeIntervalSeconds,
+		500: 300,
+		7:   7,
+	}
+
+	for in, want := range cases {
+		got := Prefs{ProbeIntervalSeconds: in}.sanitized().ProbeIntervalSeconds
+		if got != want {
+			t.Fatalf("sanitized(%d) = %d, want %d", in, got, want)
+		}
 	}
 }

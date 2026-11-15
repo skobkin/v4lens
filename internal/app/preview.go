@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
@@ -12,7 +13,9 @@ import (
 // NOT run on the control-lane session worker: stream setup (the capture
 // transaction on a short-lived fd plus the MMAP open) must never stall
 // slider writes, and OpenStream only reads the handle's immutable node
-// path — no control-fd state is touched.
+// path — no control-fd state is touched. The result is busy evidence: an
+// external-owner EBUSY marks the device busy, a successful open proves it
+// was free.
 func (a *App) OpenStream(ctx context.Context, key string, cfg device.StreamConfig) (device.Stream, error) {
 	a.mu.Lock()
 	e := a.devices[key]
@@ -22,7 +25,18 @@ func (a *App) OpenStream(ctx context.Context, key string, cfg device.StreamConfi
 		return nil, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
 	}
 
-	return e.sess.Handle().OpenStream(ctx, cfg)
+	st, err := e.sess.Handle().OpenStream(ctx, cfg)
+	if err != nil {
+		if errors.Is(err, domain.ErrBusy) {
+			a.noteBusy(key)
+		}
+
+		return nil, err
+	}
+
+	a.noteFree(key)
+
+	return st, nil
 }
 
 // ActiveCapture reads the effective capture configuration from the control

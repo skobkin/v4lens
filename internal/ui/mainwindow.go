@@ -262,6 +262,7 @@ func (m *MainWindow) onClose() {
 	// touches the device.
 	if m.preview != nil {
 		m.preview.StopAll()
+		m.app.NudgeStatusMonitor()
 	}
 
 	if m.previewWin != nil {
@@ -324,6 +325,7 @@ func (m *MainWindow) previewDevice(key string) {
 
 	m.previewWin = NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
 	m.previewWin.Show(key)
+	m.app.NudgeStatusMonitor()
 }
 
 func (m *MainWindow) onEvent(ev app.Event) {
@@ -344,7 +346,8 @@ func (m *MainWindow) onEvent(ev app.Event) {
 		// instance reveals its main window.
 		m.showMainWindow()
 	case app.PreviewState:
-		// Reserved for tray state display (post-MVP).
+		// Reserved, never published: status and tray display are carried by
+		// DevicesChanged (D018).
 	}
 }
 
@@ -383,6 +386,7 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.deviceSel.Refresh()
 	m.updateStatusDot()
 	m.rebuildTray()
+	m.applyTrayIcon()
 }
 
 func deviceLabel(d app.DeviceView) string {
@@ -415,6 +419,7 @@ func (m *MainWindow) selectDevice(key string) {
 		m.previewWin.shutdown()
 		m.previewWin.win.Close()
 		m.previewWin = nil
+		m.app.NudgeStatusMonitor()
 	}
 
 	m.selected = key
@@ -447,8 +452,10 @@ func (m *MainWindow) selectDevice(key string) {
 	go m.app.Refresh(key)
 }
 
-// updateStatusDot renders the connection state as dot color + truthful
-// text next to it. No invented states: unknown devices stay neutral.
+// updateStatusDot renders the device status as dot color + truthful text
+// next to it. Vocabulary: green Available, primary Previewing (V4Lens's own
+// preview), amber Busy with the optional holder process name, neutral
+// Disconnected (PRODUCT_SPEC §3 — no invented states, never "Idle").
 func (m *MainWindow) updateStatusDot() {
 	name := theme.ColorNameDisabled
 	text := ""
@@ -459,18 +466,30 @@ func (m *MainWindow) updateStatusDot() {
 		}
 
 		switch {
-		case d.Connected && d.Status == domain.StatusBusy:
-			name, text = theme.ColorNameWarning, "Busy"
-		case d.Connected:
-			name, text = theme.ColorNameSuccess, "Available"
-		default:
+		case !d.Connected || d.Status == domain.StatusDisconnected:
 			text = "Disconnected"
+		case d.Status == domain.StatusBusy:
+			name, text = theme.ColorNameWarning, busyLabel(d)
+		case d.Status == domain.StatusPreviewing:
+			name, text = theme.ColorNamePrimary, "Previewing"
+		default:
+			name, text = theme.ColorNameSuccess, "Available"
 		}
 	}
 
 	m.statusDot.SetColor(name)
 	m.statusText.SetText(text)
 	m.statusText.Refresh()
+}
+
+// busyLabel renders the busy state with the best-effort holder process
+// name (resolved in the app layer — never on the UI thread).
+func busyLabel(d app.DeviceView) string {
+	if d.BusyHolder == "" {
+		return "Busy"
+	}
+
+	return "Busy · " + d.BusyHolder
 }
 
 // refreshProfiles reloads the profile list and the default marker.

@@ -184,3 +184,14 @@ Go+Fyne projects (aimon, qBtRemoteGo). Adopted specifics:
 
 Prerequisite on the CI side: the `GITEA_TOKEN` Woodpecker secret must
 exist for this repository (Forgejo token, as in aimon/qBtRemoteGo).
+
+## 2026-11-15 — D018 — Device usage indication: evidence model, probe, tray states
+
+Issue #2: show device usage (green `Available` → yellow `Busy`) in the app UI and on the tray icon. Adopted:
+
+- **Evidence model unchanged** (ARCHITECTURE §9): only operation results authoritatively prove `Busy`; the UI never claims `Idle`. EBUSY from V4Lens's own operations (preview open, profile/format capture steps) marks the device busy immediately and stickily until a later operation or probe disproves it. A successful capture-step application proves the lane was free.
+- **Periodic usage probe** of the D013/D014-verified shape: a detached short-lived fd runs G_FMT, then S_FMT with the IDENTICAL just-read values — EBUSY means some fd is streaming; the identical write-back is otherwise a no-op that never disturbs an external stream. The probe never runs against V4Lens's own active or suspended stream, nor during an in-flight capture transaction, and MPLANE-only nodes are never probed (the probe's ioctl shape is single-planar). A probe seeing the node vanish (ENOENT/ENODEV) shows `Disconnected` until the scanner corroborates.
+- **Probe interval** is a preference (`probe_interval_seconds`), default 2 s, offered in Preferences as 1/2/5/10/30 s (free values up to 300 s survive in the file and are preserved).
+- **Statuses surfaced in UI** per PRODUCT_SPEC §3: green `Available`, primary-blue `Previewing` (V4Lens's own preview outranks probe results), amber `Busy` with the optional best-effort holder process name (`Busy · obs`), neutral `Disconnected`. The holder name comes from a `/proc/*/fd` → comm scan and is DIAGNOSTIC DISPLAY DETAIL ONLY — never a busy determinant, never shown in the tray.
+- **Tray icon reflects the aggregate state**: any busy → amber, else any previewing → blue, else any device present → green, none present → the neutral themed mark. The state icons are static SVGs with explicit fills (a themed resource would re-tint the state color away); the neutral mark stays themed and re-tints on color-scheme changes (D016 behavior preserved).
+- `app.PreviewState` remains reserved and unpublished: resolved statuses ride `DevicesChanged` (publishing a separate preview-state event was considered and rejected as redundant).

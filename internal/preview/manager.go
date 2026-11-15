@@ -65,6 +65,28 @@ func (m *Manager) StopKey(key string) {
 	}
 }
 
+// StreamingKeys returns the device keys whose pipeline currently holds the
+// streaming lane or is suspended for a format reconfiguration (StateStreaming
+// or StateFrozen). The status monitor suppresses node probing for these
+// devices — a probe would report EBUSY against V4Lens's own stream. Pipeline
+// state, not the active flag, is the source: state is set optimistically
+// before the stream fd opens, so an in-flight own-stream setup suppresses
+// probing too.
+func (m *Manager) StreamingKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var keys []string
+
+	for key, p := range m.pipelines {
+		if st, _ := p.State(); st == StateStreaming || st == StateFrozen {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys
+}
+
 // StopAll stops every pipeline (app shutdown).
 func (m *Manager) StopAll() {
 	m.mu.Lock()

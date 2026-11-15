@@ -1,0 +1,60 @@
+package v4l
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"golang.org/x/sys/unix"
+
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+)
+
+// ProbeBusy reports whether node currently has a streaming owner. It opens
+// a detached short-lived fd and performs the verified no-op probe
+// (D013/D014): G_FMT, then S_FMT with the IDENTICAL just-read values —
+// while any fd has buffers allocated or is streaming, the kernel answers
+// EBUSY; otherwise writing the just-read values back is a no-op that does
+// not disturb anyone. Callers MUST NOT probe while their own stream or
+// capture transaction is active (the probe would EBUSY against ourselves).
+//
+// Error taxonomy (classifyProbeErr): EBUSY wraps domain.ErrBusy; a vanished
+// node wraps domain.ErrDisconnected; any other error passes through so the
+// caller can keep the previous state. This is a node-level function like
+// ConfigureDetached — deliberately NOT on device.Handle: the control fd
+// stays in panel mode and probes must not serialize through the session
+// worker.
+func ProbeBusy(node string) error {
+	file, err := os.OpenFile(node, os.O_RDWR|unix.O_NONBLOCK, 0) //nolint:gosec // short-lived probe fd for the discovered node
+	if err != nil {
+		return classifyProbeErr(fmt.Errorf("open %s: %w", node, err))
+	}
+
+	defer func() { _ = file.Close() }()
+
+	pix, err := GetFormat(file.Fd())
+	if err != nil {
+		return classifyProbeErr(fmt.Errorf("G_FMT %s: %w", node, err))
+	}
+
+	if _, err := SetFormat(file.Fd(), pix); err != nil {
+		return classifyProbeErr(fmt.Errorf("S_FMT %s: %w", node, err))
+	}
+
+	return nil
+}
+
+// classifyProbeErr maps kernel probe errors onto the domain sentinels;
+// unknown errors (including EACCES) pass through unchanged so callers keep
+// the previous state instead of guessing.
+func classifyProbeErr(err error) error {
+	switch {
+	case IsBusy(err):
+		return fmt.Errorf("%w: %w", domain.ErrBusy, err)
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENODEV):
+		return fmt.Errorf("%w: %w", domain.ErrDisconnected, err)
+	default:
+
+		return err
+	}
+}

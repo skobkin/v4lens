@@ -21,6 +21,13 @@ Profile        [ Video calls      ▼ ]  ★ Default       [Save] [Preview] [⋮
 
 Exact one-row/two-row wrapping may adapt to window width, but both device and profile context remain visible while switching tabs.
 
+The device status indicator uses the truthful vocabulary of PRODUCT_SPEC §3:
+
+- green `Available` — present and controllable;
+- primary-blue `Previewing` — V4Lens itself owns an active preview;
+- amber `Busy`, optionally `Busy · <process>` — an operation result or the periodic usage probe saw the device held by a streamer; the suffix is a best-effort holder process name (diagnostic detail only);
+- neutral `Disconnected`.
+
 Below it:
 
 ```text
@@ -208,6 +215,8 @@ Each device has its own profile submenu. Selecting a profile applies it immediat
 
 `Start with system` and `Apply profile on start` are the same settings shown in Preferences, not duplicate state.
 
+The tray icon reflects the aggregate device state (D018): amber while any device is busy, else blue while any is previewing, else green while any device is present; with no present device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
+
 ## 10. Preferences window
 
 Separate small window. MVP settings:
@@ -217,6 +226,7 @@ Separate small window. MVP settings:
 - Notify on meaningful partial/default-profile apply failures
 - Log level: debug / info / warn / error
 - Log to file
+- Device status probe interval: 1 s / 2 s (default) / 5 s / 10 s / 30 s
 
 Avoid turning Preferences into a second camera-control UI.
 

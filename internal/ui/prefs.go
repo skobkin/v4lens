@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"strconv"
+	"strings"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
@@ -10,6 +13,32 @@ import (
 
 // logLevels are the accepted slog level names.
 var logLevels = []string{"debug", "info", "warn", "error"}
+
+// probeIntervalChoices are the fixed device-usage probe periods offered in
+// Preferences (seconds).
+var probeIntervalChoices = []string{"1 s", "2 s", "5 s", "10 s", "30 s"}
+
+// probeIntervalLabel renders a stored seconds value as a choice label ("" =
+// not among the choices — kept as-is on apply, mirroring LogLevel).
+func probeIntervalLabel(sec int) string {
+	for _, c := range probeIntervalChoices {
+		if probeIntervalSeconds(c) == sec {
+			return c
+		}
+	}
+
+	return ""
+}
+
+// probeIntervalSeconds parses a choice label into seconds (-1 = unset).
+func probeIntervalSeconds(label string) int {
+	sec, err := strconv.Atoi(strings.TrimSuffix(label, " s"))
+	if err != nil {
+		return -1
+	}
+
+	return sec
+}
 
 // PreferencesWindow edits the persisted preference set. Changes save on
 // Apply; the autostart .desktop sync for "Start with system" is owned by
@@ -23,6 +52,7 @@ type PreferencesWindow struct {
 	notifyIssues    *widget.Check
 	logLevel        *widget.Select
 	logToFile       *widget.Check
+	probeInterval   *widget.Select
 	applyBtn        *widget.Button
 }
 
@@ -51,6 +81,12 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 	p.logToFile = widget.NewCheck("Write log to file (XDG state)", nil)
 	p.logToFile.SetChecked(prefs.LogToFile)
 
+	// The status monitor re-reads prefs every cycle, so a changed interval
+	// applies live — no extra wiring.
+	p.probeInterval = widget.NewSelect(probeIntervalChoices, nil)
+	p.probeInterval.PlaceHolder = "(custom)"
+	p.probeInterval.SetSelected(probeIntervalLabel(prefs.ProbeIntervalSeconds))
+
 	p.applyBtn = widget.NewButton("Apply", p.apply)
 
 	form := widget.NewForm(
@@ -59,6 +95,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 		widget.NewFormItem("Notifications", p.notifyIssues),
 		widget.NewFormItem("Logging", p.logLevel),
 		widget.NewFormItem("Logging", p.logToFile),
+		widget.NewFormItem("Device status", p.probeInterval),
 	)
 
 	p.win.SetContent(container.NewVBox(
@@ -85,6 +122,12 @@ func (p *PreferencesWindow) apply() {
 
 	if p.logLevel.Selected != "" {
 		prefs.LogLevel = p.logLevel.Selected
+	}
+
+	// An unselected (custom) interval keeps the stored value, mirroring
+	// LogLevel above.
+	if sec := probeIntervalSeconds(p.probeInterval.Selected); sec > 0 {
+		prefs.ProbeIntervalSeconds = sec
 	}
 
 	if err := p.app.UpdatePrefs(prefs); err != nil {

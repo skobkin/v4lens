@@ -1,0 +1,378 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"testing"
+	"time"
+
+	"git.skobk.in/skobkin/v4lens/internal/config"
+	"git.skobk.in/skobkin/v4lens/internal/device"
+	"git.skobk.in/skobkin/v4lens/internal/device/fakebackend"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+)
+
+// probeScript is a scriptable ProbeBusy: one node, one current result, a
+// call counter (the fixture device always uses /dev/video0).
+type probeScript struct {
+	result error
+	calls  int
+}
+
+func (p *probeScript) probe(node string) error {
+	p.calls++
+
+	return p.result
+}
+
+// holderScript is a scriptable Holders lookup.
+type holderScript struct {
+	names []string
+}
+
+func (h *holderScript) holders(node string) []string {
+	return h.names
+}
+
+// fakeActivity is a scriptable StreamActivity.
+type fakeActivity struct {
+	keys []string
+}
+
+func (f *fakeActivity) StreamingKeys() []string {
+	return f.keys
+}
+
+// newApp builds a second App over the harness stores with extra options,
+// re-subscribing the harness event channel to it.
+func (h *harness) newApp(mutate func(*Options)) *App {
+	t := h.t
+
+	a, err := New(Options{
+		Config:   h.cfg,
+		Profiles: h.stores,
+		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
+			opts := fakeOptions()
+
+			if mut := h.fakeMutators[id.Key]; mut != nil {
+				mut(&opts)
+			}
+
+			b := fakebackend.New(opts)
+			h.backends[id.Key] = b
+
+			return b, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if mutate != nil {
+		mutate(&a.opts)
+	}
+
+	h.events, _ = a.Bus().Subscribe()
+
+	return a
+}
+
+// awaitDeviceStatus drains events until a DevicesChanged reports want for
+// the fixture device, returning it.
+func (h *harness) awaitDeviceStatus(want domain.DeviceStatus, d time.Duration) DevicesChanged {
+	t := h.t
+
+	deadline := time.After(d)
+
+	for {
+		select {
+		case ev := <-h.events:
+			dc, ok := ev.(DevicesChanged)
+			if !ok {
+				continue
+			}
+
+			for _, dv := range dc.Devices {
+				if dv.Identity.Key == testKey && dv.Status == want {
+					return dc
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for status %v on %s", want, testKey)
+		}
+	}
+}
+
+// busyProbeErr builds the wrapped EBUSY the real probe produces.
+func busyProbeErr() error {
+	return fmt.Errorf("S_FMT /dev/video0: %w", domain.ErrBusy)
+}
+
+func TestProbeAvailableToBusy(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+	})
+
+	h.app.Start() // monitor only: no Roots configured
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	probe.result = busyProbeErr()
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
+
+	if dc.Devices[0].BusyHolder != "obs" {
+		t.Fatalf("busy holder = %q, want obs", dc.Devices[0].BusyHolder)
+	}
+
+	if probe.calls == 0 {
+		t.Fatal("probe never ran")
+	}
+}
+
+func TestBusyRecovery(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{result: busyProbeErr()}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
+
+	probe.result = nil
+	holders.names = nil
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
+
+	if dc.Devices[0].BusyHolder != "" {
+		t.Fatalf("holder after recovery = %q, want empty", dc.Devices[0].BusyHolder)
+	}
+}
+
+func TestOpEvidenceStickyBusy(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	// Capture mutations fail like an external owner would; no probe is
+	// configured at all — operation evidence alone must move the status.
+	h.fakeMutators = map[string]func(*fakebackend.Options){
+		testKey: func(o *fakebackend.Options) {
+			o.CaptureBusy = errors.New("EBUSY (simulated external owner)")
+		},
+	}
+
+	h.app = h.newApp(nil)
+	h.seedProfile("Busy", nil)
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	if _, err := h.app.ApplyProfile(testKey, "Busy"); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	dc := h.awaitDeviceStatus(domain.StatusBusy, time.Second)
+
+	if dc.Devices[0].BusyHolder != "" {
+		t.Fatalf("holder without Holders func = %q, want empty", dc.Devices[0].BusyHolder)
+	}
+}
+
+func TestPreviewingSuppressesProbe(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{result: busyProbeErr()}
+	activity := &fakeActivity{keys: []string{testKey}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Activity = activity
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	// The appear publication already derives Previewing from the activity.
+	h.awaitDeviceStatus(domain.StatusPreviewing, time.Second)
+
+	h.app.NudgeStatusMonitor()
+
+	// Give the monitor a bounded window to (wrongly) probe; suppression
+	// means no call may land.
+	deadline := time.After(200 * time.Millisecond)
+
+	for {
+		select {
+		case <-deadline:
+			if probe.calls != 0 {
+				t.Fatalf("probe ran %d times while streaming; want suppressed", probe.calls)
+			}
+
+			if dv := h.app.Devices(); dv[0].Status != domain.StatusPreviewing {
+				t.Fatalf("status = %v, want Previewing", dv[0].Status)
+			}
+
+			return
+		case <-time.After(50 * time.Millisecond):
+			if probe.calls != 0 {
+				t.Fatalf("probe ran while streaming; want suppressed")
+			}
+		}
+	}
+}
+
+func TestProbeDisconnected(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{
+		result: fmt.Errorf("open /dev/video0: %w", domain.ErrDisconnected),
+	}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusDisconnected, 2*time.Second)
+
+	// The scanner still considers the device connected; only the probe has
+	// seen the node vanish. Honest state until corroboration.
+	if !dc.Devices[0].Connected {
+		t.Fatal("Connected must stay true until the scanner corroborates")
+	}
+}
+
+func TestStatusDerivationAndCandidates(t *testing.T) {
+	b := fakebackend.New(fakeOptions())
+
+	e := &devEntry{
+		identity:  identityFor(testKey),
+		sess:      device.NewSession(b, slog.New(slog.DiscardHandler)),
+		connected: true,
+	}
+
+	streaming := map[string]bool{}
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusAvailable {
+		t.Fatalf("fresh entry = %v, want Available", got)
+	}
+
+	streaming[testKey] = true
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusPreviewing {
+		t.Fatalf("streaming entry = %v, want Previewing", got)
+	}
+
+	delete(streaming, testKey)
+	e.busy = true
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusBusy {
+		t.Fatalf("busy entry = %v, want Busy", got)
+	}
+
+	e.gone = true
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusDisconnected {
+		t.Fatalf("gone entry = %v, want Disconnected", got)
+	}
+
+	e.gone = false
+	e.busy = false
+	e.connected = false
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusDisconnected {
+		t.Fatalf("disconnected entry = %v, want Disconnected", got)
+	}
+
+	if got := statusOfLocked(nil, streaming); got != domain.StatusDisconnected {
+		t.Fatalf("nil entry = %v, want Disconnected", got)
+	}
+
+	// Candidate gating: present + session + no txn + single-planar.
+	if e.probeCandidate() {
+		t.Fatal("disconnected entry must not be a candidate")
+	}
+
+	e.connected = true
+
+	if !e.probeCandidate() {
+		t.Fatal("present single-planar entry must be a candidate")
+	}
+
+	e.txns = 1
+
+	if e.probeCandidate() {
+		t.Fatal("in-transaction entry must not be a candidate")
+	}
+
+	e.txns = 0
+	e.identity = domain.DeviceIdentity{
+		Key: testKey,
+		Endpoints: []domain.EndpointInfo{{
+			Node: "/dev/video0", Index: 0, Role: domain.RoleCapture,
+			CaptureCaps: domain.CaptureCaps{MPlane: true},
+		}},
+	}
+
+	if e.probeCandidate() {
+		t.Fatal("MPLANE-only entry must not be a candidate")
+	}
+}
+
+func TestProbeIntervalOf(t *testing.T) {
+	if got := probeIntervalOf(config.Prefs{}); got != DefaultProbeInterval {
+		t.Fatalf("zero prefs interval = %v, want %v", got, DefaultProbeInterval)
+	}
+
+	if got := probeIntervalOf(config.Prefs{ProbeIntervalSeconds: 10}); got != 10*time.Second {
+		t.Fatalf("10 s prefs interval = %v, want 10s", got)
+	}
+}

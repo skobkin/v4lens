@@ -108,7 +108,10 @@ func run() error {
 
 			return v4l.NewHandle(ep.Node)
 		},
-		Roots: device.DefaultRoots(v4l.ClassifyNode),
+		Roots:     device.DefaultRoots(v4l.ClassifyNode),
+		ProbeBusy: v4l.ProbeBusy,
+		Holders:   func(node string) []string { return device.HolderNames("/proc", node) },
+		Activity:  previews,
 	})
 	if err != nil {
 		logger.Error("app bootstrap failed", "err", err)

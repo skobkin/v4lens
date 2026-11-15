@@ -22,6 +22,10 @@ type harness struct {
 	events <-chan Event
 
 	backends map[string]*fakebackend.Backend
+
+	// fakeMutators are consulted when OpenBackend builds a backend for a
+	// key (set before deviceAppeared triggers the build).
+	fakeMutators map[string]func(*fakebackend.Options)
 }
 
 const testKey = "synthetic-cam-4k-0001abcd"
@@ -109,7 +113,13 @@ func (h *harness) mustNew() *App {
 		Config:   h.cfg,
 		Profiles: h.stores,
 		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
-			b := fakebackend.New(fakeOptions())
+			opts := fakeOptions()
+
+			if mut := h.fakeMutators[id.Key]; mut != nil {
+				mut(&opts)
+			}
+
+			b := fakebackend.New(opts)
 
 			backends[id.Key] = b
 
@@ -220,6 +230,14 @@ func TestDeviceLifecyclePublishesEvents(t *testing.T) {
 
 			if len(e.Devices) != 1 || !e.Devices[0].Connected {
 				t.Fatalf("device view wrong: %+v", e.Devices)
+			}
+
+			if e.Devices[0].Status != domain.StatusAvailable {
+				t.Fatalf("status = %v, want Available", e.Devices[0].Status)
+			}
+
+			if e.Devices[0].BusyHolder != "" {
+				t.Fatalf("busy holder = %q, want empty", e.Devices[0].BusyHolder)
 			}
 		case ControlsSnapshot:
 			sawControls = true

@@ -200,6 +200,8 @@ V4L2 does not give a universal truthful `is in use` boolean. Do not derive one f
 
 Use operation results as authoritative evidence for `Busy/conflict`. Optional PipeWire/process probing may be added later as best-effort diagnostics, but must not claim comprehensive absence of external users.
 
+Implemented model (D018): the app-layer status monitor derives `DeviceStatus` per device from scanner presence, V4Lens's own streaming keys, sticky `EBUSY` evidence from V4Lens operations, and the periodic no-op probe — a detached short-lived fd running G_FMT then S_FMT with the identical just-read values (EBUSY ⇔ someone is streaming; D013/D014). The probe is suppressed for V4Lens's own active/suspended streams, in-flight capture transactions, and MPLANE-only nodes; its interval is a preference (default 2 s). A `/proc/*/fd` → comm scan supplies the holder process name as diagnostic display detail only — it is never a busy determinant and must not claim comprehensive absence of external users.
+
 ## 10. Tray lifecycle and single instance
 
 Resident application behavior:

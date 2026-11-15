@@ -17,9 +17,21 @@ import (
 // DefaultScanInterval is the sysfs hotplug poll period for the MVP.
 const DefaultScanInterval = 2 * time.Second
 
+// DefaultProbeInterval is the device usage probe period used when the
+// preference is unset.
+const DefaultProbeInterval = 2 * time.Second
+
 // DefaultNotifyCooldown is the per-device minimum spacing between repeated
 // apply-issue publications, so persistent failures cannot spam.
 const DefaultNotifyCooldown = time.Minute
+
+// StreamActivity reports which device keys V4Lens itself currently streams
+// (or holds suspended for reconfiguration). Production: preview.Manager.
+// The status monitor suppresses node probing for these devices — a probe
+// would EBUSY against our own stream.
+type StreamActivity interface {
+	StreamingKeys() []string
+}
 
 // Options builds the App.
 type Options struct {
@@ -39,6 +51,19 @@ type Options struct {
 	// StreamOwner coordinates applies with our own preview (nil until the
 	// preview integration exists).
 	StreamOwner profile.StreamOwner
+
+	// ProbeBusy reports busy evidence for one device node (production: the
+	// v4l G_FMT→S_FMT no-op probe). Nil disables node probing; status then
+	// moves only on operation results and preview lifecycle.
+	ProbeBusy func(node string) error
+
+	// Holders resolves diagnostic holder process names for a busy node
+	// (production: the /proc scan). Nil disables the detail.
+	Holders func(node string) []string
+
+	// Activity reports our own streaming keys (production: preview
+	// manager). Nil means V4Lens never streams.
+	Activity StreamActivity
 }
 
 // App is the application orchestrator.
@@ -51,6 +76,7 @@ type App struct {
 	scanner *device.Scanner
 
 	notifyCooldown time.Duration
+	monitor        *statusMonitor
 
 	mu      sync.Mutex
 	devices map[string]*devEntry
@@ -64,6 +90,21 @@ type devEntry struct {
 	identity  domain.DeviceIdentity
 	sess      *device.Session
 	connected bool
+
+	// busy is sticky evidence: an operation or the probe saw
+	// domain.ErrBusy and nothing has disproven it yet.
+	busy bool
+
+	// holder is the diagnostic holder process name while busy.
+	holder string
+
+	// txns counts in-flight capture transactions (profile applies, format
+	// applies) — probes skip these devices.
+	txns int
+
+	// gone is set when the probe saw the node vanish (ENOENT/ENODEV);
+	// Disconnected until the scanner corroborates or the node returns.
+	gone bool
 }
 
 // New builds the App, loading preferences (falling back to defaults with a
@@ -104,6 +145,7 @@ func New(opts Options) (*App, error) {
 		devices:        map[string]*devEntry{},
 		notify:         map[string]time.Time{},
 		notifyCooldown: DefaultNotifyCooldown,
+		monitor:        newStatusMonitor(),
 		stopCh:         make(chan struct{}),
 	}, nil
 }
@@ -121,10 +163,12 @@ func (a *App) Prefs() config.Prefs {
 	return a.prefs
 }
 
-// Start launches hotplug scanning (when Roots are configured). Initial
-// discovery devices receive apply-on-start; reconnects receive exactly one
-// default-profile application per reappearance.
+// Start launches the status monitor and hotplug scanning (when Roots are
+// configured). Initial discovery devices receive apply-on-start; reconnects
+// receive exactly one default-profile application per reappearance.
 func (a *App) Start() {
+	a.startMonitor()
+
 	if a.opts.Roots.Classify == nil || a.opts.Roots.SysClassV4L == "" {
 		a.log.Debug("hotplug scanning disabled (no roots configured)")
 
@@ -271,16 +315,134 @@ func (a *App) deviceDisappeared(key string) {
 
 // Devices returns the current device views (identity + state).
 func (a *App) Devices() []DeviceView {
+	// Lock order: the streaming set must be fetched BEFORE a.mu — never
+	// nest the activity source's mutex inside the app's.
+	streaming := a.streamingSet()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	out := make([]DeviceView, 0, len(a.devices))
 
 	for _, e := range a.devices {
-		out = append(out, DeviceView{Identity: e.identity, Connected: e.connected})
+		out = append(out, DeviceView{
+			Identity:   e.identity,
+			Status:     statusOfLocked(e, streaming),
+			Connected:  e.connected,
+			BusyHolder: e.holder,
+		})
 	}
 
 	return out
+}
+
+// streamingSet snapshots which device keys V4Lens itself currently streams.
+// Must be called BEFORE taking a.mu (see Devices).
+func (a *App) streamingSet() map[string]bool {
+	set := map[string]bool{}
+
+	if a.opts.Activity == nil {
+		return set
+	}
+
+	for _, k := range a.opts.Activity.StreamingKeys() {
+		set[k] = true
+	}
+
+	return set
+}
+
+// noteBusy records EBUSY evidence for one device and republishes the
+// device list when the derived status changed (operation results are the
+// Busy authority, ARCHITECTURE §9).
+func (a *App) noteBusy(key string) {
+	a.mu.Lock()
+	e := a.devices[key]
+
+	if e == nil {
+		a.mu.Unlock()
+
+		return
+	}
+
+	changed := !e.busy
+	e.busy = true
+	e.gone = false
+
+	if changed {
+		e.holder = "" // the monitor re-resolves the holder name
+	}
+
+	a.mu.Unlock()
+
+	if changed {
+		a.bus.Publish(DevicesChanged{Devices: a.Devices()})
+	}
+
+	a.NudgeStatusMonitor()
+}
+
+// noteFree records that an operation succeeded against the capture lane
+// (an applied S_FMT proves no external streamer) and clears stale evidence.
+func (a *App) noteFree(key string) {
+	a.mu.Lock()
+	e := a.devices[key]
+
+	if e == nil {
+		a.mu.Unlock()
+
+		return
+	}
+
+	changed := e.busy || e.gone || e.holder != ""
+	e.busy = false
+	e.gone = false
+	e.holder = ""
+	a.mu.Unlock()
+
+	if changed {
+		a.bus.Publish(DevicesChanged{Devices: a.Devices()})
+	}
+}
+
+// txnBegin marks a capture transaction in flight on one device (probes are
+// suppressed for its duration).
+func (a *App) txnBegin(key string) {
+	a.mu.Lock()
+
+	if e := a.devices[key]; e != nil {
+		e.txns++
+	}
+
+	a.mu.Unlock()
+}
+
+// txnEnd closes a capture transaction and nudges the monitor so the fresh
+// state is probed promptly.
+func (a *App) txnEnd(key string) {
+	a.mu.Lock()
+
+	if e := a.devices[key]; e != nil && e.txns > 0 {
+		e.txns--
+	}
+
+	a.mu.Unlock()
+
+	a.NudgeStatusMonitor()
+}
+
+// NudgeStatusMonitor requests an immediate status re-resolution (preview
+// lifecycle changes, finished transactions). Non-blocking; safe before
+// Start and after Stop.
+func (a *App) NudgeStatusMonitor() {
+	if a.monitor == nil {
+		return
+	}
+
+	select {
+	case a.monitor.nudge <- struct{}{}:
+	default:
+	}
 }
 
 // refreshSnapshots publishes the control and format snapshots for one
@@ -366,7 +528,12 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 		return profile.ApplyResult{}, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
 	}
 
+	a.txnBegin(key)
+
 	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
+
+	a.txnEnd(key)
+	a.noteCaptureOutcome(key, res.Capture)
 
 	a.bus.Publish(ApplyFinished{Key: key, Result: res})
 	a.refreshSnapshots(key)
@@ -401,7 +568,12 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
+	a.txnBegin(key)
+
 	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
+
+	a.txnEnd(key)
+	a.noteCaptureOutcome(key, res.Capture)
 
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
