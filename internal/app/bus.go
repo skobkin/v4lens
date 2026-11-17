@@ -76,10 +76,13 @@ type DeviceView struct {
 	Status    domain.DeviceStatus
 	Connected bool
 
-	// BusyHolder is the best-effort /proc process name holding the device
-	// while busy ("" when unknown or not busy). Diagnostic display detail
-	// only — never busy evidence (ARCHITECTURE §9).
-	BusyHolder string
+	// Holder is the best-effort /proc process names holding the device
+	// node open ("" when none known). It is diagnostic display detail for
+	// Busy and, as the sole passive input, the determinant of the
+	// explicitly uncertain Possibly-in-use state (D020) — an open fd
+	// neither proves nor disproves streaming and never claims a confirmed
+	// conflict.
+	Holder string
 }
 
 // Bus is the typed publish/subscribe hub. Publishers never block; the

@@ -35,13 +35,23 @@ type Prefs struct {
 	// 0 or a missing key means the default.
 	ProbeIntervalSeconds int `yaml:"probe_interval_seconds"`
 
-	// ProbeActive enables the OPT-IN periodic usage probe (D019): a
-	// detached fd runs G_FMT then S_FMT with the identical just-read
-	// values — a MUTATING ioctl pair whose behavior is driver-dependent
-	// (drivers without streaming exclusivity would let the write-back
-	// rewrite the format under an external streamer). Off by default:
-	// status then moves only on operation evidence and preview lifecycle.
+	// ProbeActive enables the OPT-IN periodic usage probe for ALL devices
+	// (D019): a detached fd runs G_FMT then S_FMT with the identical
+	// just-read values — a MUTATING ioctl pair whose behavior is
+	// driver-dependent (drivers without streaming exclusivity would let
+	// the write-back rewrite the format under an external streamer). Off
+	// by default: unknown hardware then moves only on passive evidence.
 	ProbeActive bool `yaml:"probe_active"`
+
+	// ProbeKnownCompatible enables AUTOMATIC usage probing for the
+	// explicitly verified compatible driver/device combinations (D020,
+	// starting with AVerMedia PW513/uvcvideo — D013/D014). It is a pointer
+	// on purpose: a config file that predates the key must load as ENABLED
+	// (automatic usage indication is the point of issue #2) while still
+	// never mutating probes on unverified hardware. Sanitized always
+	// materializes the pointer, so the effective default is visible in the
+	// saved file. This is the user-accessible opt-out for D020.
+	ProbeKnownCompatible *bool `yaml:"probe_known_compatible,omitempty"`
 
 	// Defaults maps a stable device key to its default profile name.
 	Defaults map[string]string `yaml:"default_profiles,omitempty"`
@@ -56,9 +66,16 @@ func Default() Prefs {
 		LogLevel:             "info",
 		LogToFile:            true,
 		ProbeIntervalSeconds: DefaultProbeIntervalSeconds,
-		ProbeActive:          false, // the mutating probe is opt-in (D019)
+		ProbeActive:          false, // probing ALL devices is opt-in (D019)
+		// Verified-compatible hardware probed automatically (D020).
+		ProbeKnownCompatible: boolPtr(true),
 		Defaults:             map[string]string{},
 	}
+}
+
+// boolPtr is the literal helper for the pointer preference fields.
+func boolPtr(v bool) *bool {
+	return &v
 }
 
 // Store loads and saves prefs.yaml content at one fixed path. It is safe for
@@ -135,9 +152,21 @@ func (p Prefs) Sanitized() Prefs {
 		p.ProbeIntervalSeconds = MaxProbeIntervalSeconds
 	}
 
+	// Materialize the pointer so a missing key both behaves as enabled and
+	// becomes VISIBLE as `probe_known_compatible: true` in the saved file.
+	if p.ProbeKnownCompatible == nil {
+		p.ProbeKnownCompatible = boolPtr(true)
+	}
+
 	if p.Defaults == nil {
 		p.Defaults = map[string]string{}
 	}
 
 	return p
+}
+
+// AutoProbeCompatible reports whether usage probing runs automatically on
+// the verified compatible driver/device combinations (D020, opt-out).
+func (p Prefs) AutoProbeCompatible() bool {
+	return p.ProbeKnownCompatible == nil || *p.ProbeKnownCompatible
 }

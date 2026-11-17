@@ -39,6 +39,17 @@ func TestTrayIconAggregate(t *testing.T) {
 			trayDevice(domain.StatusAvailable, true),
 		}, "camera-available.svg", false},
 		{"previewing", []app.DeviceView{trayDevice(domain.StatusPreviewing, true)}, "camera-previewing.svg", false},
+		// The explicitly uncertain Possibly-in-use state (D020) has its own
+		// mark and ranks below confirmed Busy but above our own Previewing.
+		{"possibly in use", []app.DeviceView{trayDevice(domain.StatusPossibleUse, true)}, "camera-possible.svg", false},
+		{"busy wins over possibly in use", []app.DeviceView{
+			trayDevice(domain.StatusPossibleUse, true),
+			trayDevice(domain.StatusBusy, true),
+		}, "camera-busy.svg", false},
+		{"possibly in use wins over previewing", []app.DeviceView{
+			trayDevice(domain.StatusPreviewing, true),
+			trayDevice(domain.StatusPossibleUse, true),
+		}, "camera-possible.svg", false},
 		{"busy wins over previewing", []app.DeviceView{
 			trayDevice(domain.StatusPreviewing, true),
 			trayDevice(domain.StatusBusy, true),

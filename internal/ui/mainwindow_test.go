@@ -93,10 +93,10 @@ func (f *uiFixture) deviceEvent() app.DevicesChanged {
 // status and busy-holder detail.
 func (f *uiFixture) deviceEventWith(connected bool, status domain.DeviceStatus, holder string) app.DevicesChanged {
 	return app.DevicesChanged{Devices: []app.DeviceView{{
-		Identity:   syntheticIdentity(),
-		Status:     status,
-		Connected:  connected,
-		BusyHolder: holder,
+		Identity:  syntheticIdentity(),
+		Status:    status,
+		Connected: connected,
+		Holder:    holder,
 	}}}
 }
 
@@ -171,7 +171,9 @@ func matchingProfile(name string) *profile.Profile {
 
 // TestStatusDotStates: the context-bar dot + text render the truthful
 // status vocabulary — Available / Previewing / Busy [· holder] /
-// Disconnected (D018).
+// Possibly-in-use [· holder] / Disconnected (D018, D020). Confirmed Busy
+// (warning amber) and the explicitly uncertain Possibly-in-use (yellow)
+// must never share a color.
 func TestStatusDotStates(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -185,6 +187,8 @@ func TestStatusDotStates(t *testing.T) {
 		{"previewing", true, domain.StatusPreviewing, "", theme.ColorNamePrimary, "Previewing"},
 		{"busy", true, domain.StatusBusy, "", theme.ColorNameWarning, "Busy"},
 		{"busy with holder", true, domain.StatusBusy, "obs", theme.ColorNameWarning, "Busy · held open by obs (best-effort)"},
+		{"possibly in use", true, domain.StatusPossibleUse, "", ColorNamePossibleUse, "Possibly in use"},
+		{"possibly in use with holder", true, domain.StatusPossibleUse, "obs", ColorNamePossibleUse, "Possibly in use · held open by obs (best-effort)"},
 		{"gone while connected", true, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
 		{"disconnected", false, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
 	}

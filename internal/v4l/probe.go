@@ -23,10 +23,13 @@ import (
 // device-global format even while another application streams — the
 // verified EBUSY-while-streaming behavior is a uvcvideo property, not a
 // portable guarantee. There is also NO portable non-mutating busy probe:
-// G_FMT and TRY_FMT both succeed while streaming (D013), so passive
-// detection can only come from V4Lens's own operation results. The probe
-// therefore runs ONLY when explicitly enabled in Preferences
-// (config.Prefs.ProbeActive, D019), never unconditionally, and callers
+// G_FMT and TRY_FMT both succeed while streaming (D013). The probe
+// therefore runs only when the app-layer policy allows it (D019/D020):
+// when the user explicitly enables probing of all devices
+// (config.Prefs.ProbeActive), or AUTOMATICALLY on the explicitly verified
+// driver/device combinations listed in ProbeAutoCompatible while the
+// opt-out preference (config.Prefs.ProbeKnownCompatible) is unset —
+// never unconditionally, and never on unverified hardware. Callers
 // serialize it against V4Lens's own capture-lane sequences (stream setup,
 // detached capture transactions) through the app LaneGate — state checks
 // before/after the ioctl cannot rule out an interleaving write-back.

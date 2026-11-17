@@ -460,7 +460,9 @@ func (m *MainWindow) selectDevice(key string) {
 
 // updateStatusDot renders the device status as dot color + truthful text
 // next to it. Vocabulary: green Available, primary Previewing (V4Lens's own
-// preview), amber Busy with the optional holder process name, neutral
+// preview), amber Busy (confirmed conflict evidence) with the optional
+// holder process name, yellow Possibly-in-use (explicitly uncertain passive
+// evidence — an external process holds the node open; D020), neutral
 // Disconnected (PRODUCT_SPEC §3 — no invented states, never "Idle").
 func (m *MainWindow) updateStatusDot() {
 	name := theme.ColorNameDisabled
@@ -475,7 +477,9 @@ func (m *MainWindow) updateStatusDot() {
 		case !d.Connected || d.Status == domain.StatusDisconnected:
 			text = domain.StatusDisconnected.String()
 		case d.Status == domain.StatusBusy:
-			name, text = theme.ColorNameWarning, busyLabel(d)
+			name, text = theme.ColorNameWarning, holderLabel(d)
+		case d.Status == domain.StatusPossibleUse:
+			name, text = ColorNamePossibleUse, holderLabel(d)
 		case d.Status == domain.StatusPreviewing:
 			name = theme.ColorNamePrimary
 			text = d.Status.String()
@@ -490,19 +494,21 @@ func (m *MainWindow) updateStatusDot() {
 	m.statusText.Refresh()
 }
 
-// busyLabel renders the busy state with the best-effort holder process
-// name (resolved in the app layer — never on the UI thread). The holder
-// names come from a /proc scan of processes with the device OPEN: they are
-// explicitly best-effort diagnostic detail — an open fd does not prove an
-// active stream, so the wording must not present them as attribution of
-// the camera's usage (D019). The plain label comes from the domain
+// holderLabel renders the Busy and Possibly-in-use states with the
+// best-effort holder process names (resolved in the app layer — never on
+// the UI thread). The names come from a /proc scan of processes with the
+// device OPEN: they are explicitly best-effort diagnostic detail — an open
+// fd does not prove an active stream, so the wording must not present them
+// as attribution of the camera's usage (D019, D020). The state name itself
+// carries the evidence level: "Busy" is a confirmed conflict, "Possibly in
+// use" is explicitly uncertain. The plain label comes from the domain
 // vocabulary, not a UI-local copy.
-func busyLabel(d app.DeviceView) string {
-	if d.BusyHolder == "" {
+func holderLabel(d app.DeviceView) string {
+	if d.Holder == "" {
 		return d.Status.String()
 	}
 
-	return d.Status.String() + " · held open by " + d.BusyHolder + " (best-effort)"
+	return d.Status.String() + " · held open by " + d.Holder + " (best-effort)"
 }
 
 // refreshProfiles reloads the profile list and the default marker.

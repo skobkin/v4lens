@@ -26,14 +26,16 @@ func load(name string) fyne.Resource {
 // CameraIcon is the application mark (window title bars, tray).
 var CameraIcon = load("camera.svg")
 
-// CameraIconAvailable/Busy/Previewing are the state-colored tray marks
-// (green/amber/blue). Static fills on purpose: a themed resource would
-// re-tint the state color away; the hues match the UI theme's own
-// success/warning/primary colors.
+// CameraIconAvailable/Busy/Previewing/Possible are the state-colored tray
+// marks (green/amber/blue/yellow). Static fills on purpose: a themed
+// resource would re-tint the state color away; the hues match the UI
+// theme's own success/warning/primary and the Possibly-in-use color
+// (ColorNamePossibleUse, D020).
 var (
 	CameraIconAvailable  = load("camera-available.svg")
 	CameraIconBusy       = load("camera-busy.svg")
 	CameraIconPreviewing = load("camera-previewing.svg")
+	CameraIconPossible   = load("camera-possible.svg")
 )
 
 // CrosshairIcon marks PTZ surfaces.

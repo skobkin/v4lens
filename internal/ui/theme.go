@@ -15,6 +15,12 @@ type v4lensTheme struct {
 	fyne.Theme
 }
 
+// ColorNamePossibleUse is the V4Lens theme color name for the explicitly
+// uncertain "Possibly in use" device state (D020): a yellow distinct from
+// confirmed Busy's warning amber, so the two evidence levels never read
+// the same.
+const ColorNamePossibleUse fyne.ThemeColorName = "v4lensPossibleUse"
+
 // newTheme builds the application theme on top of the Fyne defaults:
 // only the color names listed in Color() are overridden.
 func newTheme() fyne.Theme {
@@ -27,6 +33,7 @@ type palette struct {
 	foreground, secondary, placeholder           color.NRGBA
 	accent, separator, hover, pressed            color.NRGBA
 	success, warning, failure, hyperlink         color.NRGBA
+	possibleUse                                  color.NRGBA
 	scrollBar                                    color.NRGBA
 	overlay                                      color.NRGBA
 }
@@ -67,6 +74,7 @@ var darkPalette = palette{
 	warning:     nrgba(0xd29922),
 	failure:     nrgba(0xf85149),
 	hyperlink:   nrgba(0x58a6ff),
+	possibleUse: nrgba(0xe3b341),
 	scrollBar:   nrgba(0x3d444d),
 	overlay:     translucent(0x0d1117, 0xc0),
 }
@@ -90,6 +98,7 @@ var lightPalette = palette{
 	warning:     nrgba(0x9a6700),
 	failure:     nrgba(0xcf222e),
 	hyperlink:   nrgba(0x0969da),
+	possibleUse: nrgba(0xd4a72c),
 	scrollBar:   nrgba(0xc6cdd5),
 	overlay:     translucent(0xf6f8fa, 0xc0),
 }
@@ -148,6 +157,8 @@ func (t v4lensTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) 
 		return p.success
 	case theme.ColorNameWarning:
 		return p.warning
+	case ColorNamePossibleUse:
+		return p.possibleUse
 	case theme.ColorNameError:
 		return p.failure
 	case theme.ColorNameHyperlink:

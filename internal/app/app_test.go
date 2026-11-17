@@ -218,8 +218,8 @@ func TestDeviceLifecyclePublishesEvents(t *testing.T) {
 				t.Fatalf("status = %v, want Available", e.Devices[0].Status)
 			}
 
-			if e.Devices[0].BusyHolder != "" {
-				t.Fatalf("busy holder = %q, want empty", e.Devices[0].BusyHolder)
+			if e.Devices[0].Holder != "" {
+				t.Fatalf("holder = %q, want empty", e.Devices[0].Holder)
 			}
 		case ControlsSnapshot:
 			sawControls = true

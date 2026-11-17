@@ -148,8 +148,9 @@ func busyProbeErr() error {
 	return fmt.Errorf("S_FMT /dev/video0: %w", domain.ErrBusy)
 }
 
-// enableActiveProbe turns the opt-in active usage probe on for the app's
-// session (D019: the mutating probe never runs unless explicitly enabled).
+// enableActiveProbe turns the probe-ALL-devices opt-in on for the app's
+// session (D019: probing every device, verified or not, never runs unless
+// explicitly enabled).
 func enableActiveProbe(h *harness) {
 	h.t.Helper()
 
@@ -159,6 +160,13 @@ func enableActiveProbe(h *harness) {
 	if err := h.app.UpdatePrefs(prefs); err != nil {
 		h.t.Fatal(err)
 	}
+}
+
+// allowAutoProbe injects an always-compatible verified-combination policy,
+// so the automatic probe path (D020) runs without touching the probe-all
+// opt-in. Production wires v4l.ProbeAutoCompatible here.
+func allowAutoProbe(o *Options) {
+	o.AutoProbeCompatible = func(string, string) bool { return true }
 }
 
 func TestProbeAvailableToBusy(t *testing.T) {
@@ -189,8 +197,8 @@ func TestProbeAvailableToBusy(t *testing.T) {
 
 	dc := h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
 
-	if dc.Devices[0].BusyHolder != "obs" {
-		t.Fatalf("busy holder = %q, want obs", dc.Devices[0].BusyHolder)
+	if dc.Devices[0].Holder != "obs" {
+		t.Fatalf("busy holder = %q, want obs", dc.Devices[0].Holder)
 	}
 
 	if probe.callCount() == 0 {
@@ -229,8 +237,8 @@ func TestBusyRecovery(t *testing.T) {
 
 	dc := h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
 
-	if dc.Devices[0].BusyHolder != "" {
-		t.Fatalf("holder after recovery = %q, want empty", dc.Devices[0].BusyHolder)
+	if dc.Devices[0].Holder != "" {
+		t.Fatalf("holder after recovery = %q, want empty", dc.Devices[0].Holder)
 	}
 }
 
@@ -261,8 +269,8 @@ func TestOpEvidenceStickyBusy(t *testing.T) {
 
 	dc := h.awaitDeviceStatus(domain.StatusBusy, time.Second)
 
-	if dc.Devices[0].BusyHolder != "" {
-		t.Fatalf("holder without Holders func = %q, want empty", dc.Devices[0].BusyHolder)
+	if dc.Devices[0].Holder != "" {
+		t.Fatalf("holder without Holders func = %q, want empty", dc.Devices[0].Holder)
 	}
 }
 
@@ -309,7 +317,7 @@ func TestOpBusyHolderGetsPublished(t *testing.T) {
 			}
 
 			for _, dv := range dc.Devices {
-				if dv.Identity.Key == testKey && dv.Status == domain.StatusBusy && dv.BusyHolder == "obs" {
+				if dv.Identity.Key == testKey && dv.Status == domain.StatusBusy && dv.Holder == "obs" {
 					return
 				}
 			}
@@ -422,11 +430,12 @@ func TestPreviewingSuppressesProbe(t *testing.T) {
 	}
 }
 
-// TestProbeDisabledByDefault: the active probe is opt-in (D019) — it must
-// not run unconditionally, and with it disabled nothing else may disprove
-// sticky busy evidence: inability to prove usage is not proof of idleness.
-// Recovery to Available requires the explicitly enabled probe or a
-// successful operation against the lane.
+// TestProbeDisabledByDefault: probing ALL devices is opt-in (D019) and this
+// app has no verified-combination policy — so with the preference off,
+// nothing may probe, and nothing else may disprove sticky busy evidence:
+// inability to prove usage is not proof of idleness. Recovery to Available
+// requires the explicitly enabled probe or a successful operation against
+// the lane.
 func TestProbeDisabledByDefault(t *testing.T) {
 	h := newHarness(t, nil)
 	defer h.app.Stop()
@@ -479,6 +488,193 @@ func TestProbeDisabledByDefault(t *testing.T) {
 	h.app.NudgeStatusMonitor()
 
 	h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
+}
+
+// TestPossiblyInUsePassiveDetection: the passive /proc holder evidence is
+// the out-of-the-box usage indication (D020) — no probe configured, no
+// failed operation: an external process holding the node open shows the
+// explicitly uncertain Possibly-in-use state, which clears again when the
+// holder closes the node. It never claims confirmed Busy.
+func TestPossiblyInUsePassiveDetection(t *testing.T) {
+	h := newHarness(t, nil)
+
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.Holders = holders.holders
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusPossibleUse, 2*time.Second)
+
+	if dc.Devices[0].Holder != "obs" {
+		t.Fatalf("holder = %q, want obs", dc.Devices[0].Holder)
+	}
+
+	if dc.Devices[0].Status == domain.StatusBusy {
+		t.Fatal("passive holder evidence must never claim confirmed Busy")
+	}
+
+	// The holder closing the node returns the device to Available.
+	holders.set(nil)
+	h.app.NudgeStatusMonitor()
+
+	h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
+}
+
+// TestAutoProbeOnVerifiedCompatible: on an explicitly verified compatible
+// combination the mutating probe runs AUTOMATICALLY (D020) — no opt-in
+// needed — and EBUSY evidence upgrades the state to confirmed Busy while
+// the holder detail stays diagnostic.
+func TestAutoProbeOnVerifiedCompatible(t *testing.T) {
+	h := newHarness(t, nil)
+
+	probe := &probeScript{result: busyProbeErr()}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+		allowAutoProbe(o)
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
+
+	if probe.callCount() == 0 {
+		t.Fatal("automatic probe never ran on a verified compatible device")
+	}
+
+	if dc.Devices[0].Holder != "obs" {
+		t.Fatalf("holder = %q, want obs", dc.Devices[0].Holder)
+	}
+}
+
+// TestUnverifiedDeviceNeverAutoProbed: hardware outside the verified list
+// (here: no policy configured — nothing is verified) must not undergo
+// mutating probes automatically; its usage shows only through the passive
+// Possibly-in-use evidence (D020).
+func TestUnverifiedDeviceNeverAutoProbed(t *testing.T) {
+	h := newHarness(t, nil)
+
+	probe := &probeScript{result: busyProbeErr()}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusPossibleUse, 2*time.Second)
+
+	if got := probe.callCount(); got != 0 {
+		t.Fatalf("probe ran %d times on unverified hardware, want 0", got)
+	}
+
+	if dc.Devices[0].Status == domain.StatusBusy {
+		t.Fatal("unverified hardware must not be marked Busy without evidence")
+	}
+}
+
+// TestAutoProbeOptOutDisablesAutomaticProbing: the user-accessible opt-out
+// (config.Prefs.ProbeKnownCompatible = false) stops automatic probing even
+// on verified compatible devices; passive evidence remains (D020).
+func TestAutoProbeOptOutDisablesAutomaticProbing(t *testing.T) {
+	h := newHarness(t, nil)
+
+	probe := &probeScript{result: busyProbeErr()}
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+		allowAutoProbe(o)
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	prefs := h.app.Prefs()
+
+	off := false
+	prefs.ProbeKnownCompatible = &off
+
+	if err := h.app.UpdatePrefs(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	dc := h.awaitDeviceStatus(domain.StatusPossibleUse, 2*time.Second)
+
+	if got := probe.callCount(); got != 0 {
+		t.Fatalf("probe ran %d times after opt-out, want 0", got)
+	}
+
+	if dc.Devices[0].Holder != "obs" {
+		t.Fatalf("holder = %q, want obs (passive evidence stands)", dc.Devices[0].Holder)
+	}
+}
+
+// TestProbeFreeKeepsPossibleUse: a free probe result proves the format lane
+// writable — it does NOT disprove that a process still holds the node open,
+// so the uncertain Possibly-in-use state stands (D020) instead of claiming
+// Available.
+func TestProbeFreeKeepsPossibleUse(t *testing.T) {
+	h := newHarness(t, nil)
+
+	probe := &probeScript{} // probes free
+	holders := &holderScript{names: []string{"obs"}}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+		o.Holders = holders.holders
+		allowAutoProbe(o)
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.app.NudgeStatusMonitor()
+
+	h.awaitDeviceStatus(domain.StatusPossibleUse, 2*time.Second)
+
+	if dv := h.app.Devices(); dv[0].Status != domain.StatusPossibleUse {
+		t.Fatalf("status = %v after a free probe with a holder, want PossiblyInUse", dv[0].Status)
+	}
 }
 
 func TestProbeDisconnected(t *testing.T) {
@@ -543,6 +739,21 @@ func TestStatusDerivationAndCandidates(t *testing.T) {
 		t.Fatalf("busy entry = %v, want Busy", got)
 	}
 
+	// Passive holder evidence yields the explicitly uncertain state — and
+	// confirmed Busy evidence still outranks it.
+	e.holder = "obs"
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusBusy {
+		t.Fatalf("busy entry with holder = %v, want Busy", got)
+	}
+
+	e.busy = false
+
+	if got := statusOfLocked(e, streaming); got != domain.StatusPossibleUse {
+		t.Fatalf("holder-only entry = %v, want PossiblyInUse", got)
+	}
+
+	e.holder = ""
 	e.gone = true
 
 	if got := statusOfLocked(e, streaming); got != domain.StatusDisconnected {

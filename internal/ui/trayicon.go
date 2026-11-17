@@ -22,20 +22,26 @@ var trayIconNeutral = theme.NewThemedResource(resources.CameraIcon)
 // Aggregation derives ONLY from each device's effective Status — never
 // from Connected alone: a device whose resolved status is Disconnected
 // (scanner-absent, or the probe saw the node vanish while the scanner has
-// not corroborated yet) must not turn the tray green.
+// not corroborated yet) must not turn the tray green. The evidence levels
+// rank: confirmed Busy wins over the explicitly uncertain Possibly-in-use
+// (D020), which outranks V4Lens's own Previewing (external usage is the
+// thing the user cannot see; their own preview is user-initiated).
 //
 //	trayIconFor(devices):
 //	  any Busy        → amber
+//	  else any Possibly-in-use → yellow
 //	  else any Previewing → blue
 //	  else any Available  → green
 //	  otherwise       → neutral themed mark
 func trayIconFor(devices []app.DeviceView) fyne.Resource {
-	anyBusy, anyPreview, anyAvailable := false, false, false
+	anyBusy, anyPossible, anyPreview, anyAvailable := false, false, false, false
 
 	for _, d := range devices {
 		switch d.Status {
 		case domain.StatusBusy:
 			anyBusy = true
+		case domain.StatusPossibleUse:
+			anyPossible = true
 		case domain.StatusPreviewing:
 			anyPreview = true
 		case domain.StatusAvailable:
@@ -47,6 +53,9 @@ func trayIconFor(devices []app.DeviceView) fyne.Resource {
 	case anyBusy:
 
 		return resources.CameraIconBusy
+	case anyPossible:
+
+		return resources.CameraIconPossible
 	case anyPreview:
 
 		return resources.CameraIconPreviewing

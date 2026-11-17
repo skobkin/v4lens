@@ -23,9 +23,10 @@ func probeIntervalOf(p config.Prefs) time.Duration {
 // statusOfLocked derives the truthful status of one device entry.
 // streaming must be fetched BEFORE locking (see App.Devices). Order:
 // Disconnected (absent, or the probe saw the node vanish), Previewing
-// (V4Lens's own stream), Busy (sticky evidence), Available otherwise —
-// the control handle opened successfully at appearance, so Available is
-// evidenced.
+// (V4Lens's own stream), Busy (sticky EBUSY evidence), Possibly-in-use
+// (passive, explicitly uncertain: an external process holds the node open
+// — D020), Available otherwise — the control handle opened successfully
+// at appearance, so Available is evidenced.
 func statusOfLocked(e *devEntry, streaming map[string]bool) domain.DeviceStatus {
 	switch {
 	case e == nil || !e.connected || e.sess == nil || e.gone:
@@ -37,6 +38,9 @@ func statusOfLocked(e *devEntry, streaming map[string]bool) domain.DeviceStatus 
 	case e.busy:
 
 		return domain.StatusBusy
+	case e.holder != "":
+
+		return domain.StatusPossibleUse
 	default:
 
 		return domain.StatusAvailable
@@ -113,33 +117,30 @@ type probeTarget struct {
 	entry *devEntry
 }
 
-// resolveStatuses runs one resolution cycle: snapshot candidates, probe
-// them, refresh holder names, then publish against the last published
-// view set (actual changes only).
+// resolveStatuses runs one resolution cycle: snapshot targets (every
+// connected device with a capture endpoint — the holder scan works on any
+// node regardless of planarity), refresh the passive holder evidence,
+// probe the targets the policy allows, then publish against the last
+// published view set (actual changes only).
 func (a *App) resolveStatuses() {
-	// Lock order: activity sets BEFORE a.mu.
-	held := a.heldSet()
-
 	a.mu.Lock()
 
-	var candidates []probeTarget
+	var targets []probeTarget
 
 	for key, e := range a.devices {
-		// A pipeline that still holds the lane (including a failed one
-		// that never released its fd) must not be probed.
-		if !e.probeCandidate() || held[key] {
+		if !e.connected || e.sess == nil {
 			continue
 		}
 
 		if ep := e.identity.CaptureEndpoint(); ep != nil {
-			candidates = append(candidates, probeTarget{key: key, node: ep.Node, entry: e})
+			targets = append(targets, probeTarget{key: key, node: ep.Node, entry: e})
 		}
 	}
 
 	a.mu.Unlock()
 
-	a.probeCandidates(candidates)
-	a.resolveHolders()
+	a.resolveHolders(targets)
+	a.probeCandidates(targets)
 
 	a.publishDevices(false)
 }
@@ -191,21 +192,41 @@ func (a *App) probeNode(key, node string) (err error) {
 	return err
 }
 
-// probeCandidates probes each candidate and applies the classification:
-// free → clear evidence, EBUSY → sticky busy, vanished node → Disconnected
-// until the scanner corroborates, anything else → keep the previous state.
-// Probing only runs when explicitly enabled (config.Prefs.ProbeActive,
-// D019): the probe is a mutating ioctl pair with driver-dependent
-// semantics, so default detection relies on passive evidence — V4Lens's
-// own operation results and preview lifecycle. A free probe result clears
-// sticky busy; a disabled or inconclusive probe never does (inability to
-// prove usage is not proof of idleness).
-func (a *App) probeCandidates(candidates []probeTarget) {
-	if a.opts.ProbeBusy == nil || !a.Prefs().ProbeActive {
+// probeWanted is the automatic-probe policy (D019/D020): the MUTATING
+// probe runs for a device when the user opted in to probing ALL devices
+// (config.Prefs.ProbeActive), or — unless the opt-out is set — when the
+// device matches an explicitly verified compatible driver/device
+// combination (Options.AutoProbeCompatible; unknown hardware never
+// qualifies).
+func (a *App) probeWanted(c probeTarget) bool {
+	if a.Prefs().ProbeActive {
+		return true
+	}
+
+	return a.Prefs().AutoProbeCompatible() &&
+		a.opts.AutoProbeCompatible != nil &&
+		a.opts.AutoProbeCompatible(c.entry.driver, c.entry.card)
+}
+
+// probeCandidates probes each target the policy allows (probeWanted) and
+// applies the classification: free → clear sticky busy, EBUSY → sticky
+// busy, vanished node → Disconnected until the scanner corroborates,
+// anything else → keep the previous state. A free result deliberately
+// does NOT clear the passive holder evidence: a writable format lane
+// disproves an active streamer, not that a process holds the node open —
+// the uncertain Possibly-in-use state stays until the holder scan says
+// otherwise (D020). A disabled or inconclusive probe never clears sticky
+// busy (inability to prove usage is not proof of idleness).
+func (a *App) probeCandidates(targets []probeTarget) {
+	if a.opts.ProbeBusy == nil {
 		return
 	}
 
-	for _, c := range candidates {
+	for _, c := range targets {
+		if !a.probeWanted(c) {
+			continue
+		}
+
 		if !a.probeStillValid(c) {
 			continue
 		}
@@ -229,7 +250,6 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 			case err == nil:
 				e.busy = false
 				e.gone = false
-				e.holder = ""
 			case errors.Is(err, domain.ErrBusy):
 				e.busy = true
 				e.gone = false
@@ -246,39 +266,27 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 	}
 }
 
-// resolveHolders refreshes the diagnostic holder process names of ALL
-// busy devices every cycle. Rescanning (instead of filling only empty
-// names) keeps the displayed holder current when the holding process
-// changes while the device stays continuously busy, and an unresolvable
-// holder (scan returns nothing) clears the stale name instead of keeping
-// it forever. publishDevices diffs the resulting views, so a changed or
-// cleared name is republished. Runs on the monitor goroutine — never on
-// the UI thread.
-func (a *App) resolveHolders() {
+// resolveHolders refreshes the passive holder evidence of every connected
+// device each cycle: the names are the diagnostic display detail while
+// Busy and the sole input of the explicitly uncertain Possibly-in-use
+// state (D020 — an open fd neither proves nor disproves streaming).
+// Rescanning (instead of filling only empty names) keeps the detail
+// current when the holding process changes while the device stays
+// continuously busy, and an unresolvable holder (scan returns nothing)
+// clears the stale state instead of keeping it forever. publishDevices
+// diffs the resulting views, so a changed or cleared holder republishes.
+// Runs on the monitor goroutine — never on the UI thread.
+func (a *App) resolveHolders(targets []probeTarget) {
 	if a.opts.Holders == nil {
 		return
 	}
 
-	a.mu.Lock()
-
-	nodes := make(map[string]string)
-
-	for key, e := range a.devices {
-		if e.connected && e.sess != nil && e.busy {
-			if ep := e.identity.CaptureEndpoint(); ep != nil {
-				nodes[key] = ep.Node
-			}
-		}
-	}
-
-	a.mu.Unlock()
-
-	for key, node := range nodes {
-		names := a.opts.Holders(node)
+	for _, t := range targets {
+		names := a.opts.Holders(t.node)
 
 		a.mu.Lock()
 
-		if e := a.devices[key]; e != nil && e.busy {
+		if e := a.devices[t.key]; e != nil && e == t.entry && e.connected {
 			e.holder = strings.Join(names, ", ")
 		}
 

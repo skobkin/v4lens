@@ -65,10 +65,20 @@ type Options struct {
 
 	// ProbeBusy runs the ACTIVE usage probe for one device node (D019;
 	// production: the v4l G_FMT→S_FMT probe — a MUTATING ioctl pair).
-	// It only runs when the probe preference (config.Prefs.ProbeActive) is
-	// enabled; nil disables node probing entirely, and status then moves
-	// only on operation results and preview lifecycle.
+	// It only runs when the probe policy allows it: the probe-all
+	// preference (config.Prefs.ProbeActive) is enabled, or the device
+	// matches an explicitly verified compatible combination while
+	// config.Prefs.AutoProbeCompatible is unset (D020). Nil disables node
+	// probing entirely.
 	ProbeBusy func(node string) error
+
+	// AutoProbeCompatible is the verified-combination policy for the
+	// automatic probe (D020): production is v4l.ProbeAutoCompatible
+	// (uvcvideo + AVerMedia PW513, D013/D014 — never generalized). It
+	// receives the QUERYCAP driver and card from the device's
+	// ChipInfoProvider. Nil (or a false result) means the device is never
+	// probed automatically; passive indications still apply.
+	AutoProbeCompatible func(driver, card string) bool
 
 	// Lane serializes the probe against V4Lens's own mutating capture-lane
 	// sequences per device: production wraps the device handle with
@@ -127,8 +137,17 @@ type devEntry struct {
 	// domain.ErrBusy and nothing has disproven it yet.
 	busy bool
 
-	// holder is the diagnostic holder process name while busy.
+	// holder is the best-effort holder process detail while busy and the
+	// passive determinant of the uncertain Possibly-in-use state (D020).
+	// Refreshed from the /proc scan every monitor cycle.
 	holder string
+
+	// driver and card are the capture endpoint's QUERYCAP strings, read
+	// once at appearance via device.ChipInfoProvider. Inputs to the
+	// verified-compatibility probe policy (D020), never identity. Both
+	// empty when the backend cannot surface QUERYCAP.
+	driver string
+	card   string
 
 	// txns counts in-flight capture transactions (profile applies, format
 	// applies) — probes skip these devices.
@@ -322,6 +341,17 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 
 	e := &devEntry{identity: identity, sess: device.NewSession(h, a.log), connected: true}
 
+	// QUERYCAP driver/card for the verified-compatibility probe policy
+	// (D020). Non-mutating and safe on a busy node; failure (or a backend
+	// without the capability) leaves both empty, i.e. never auto-probed.
+	if ci, ok := h.(device.ChipInfoProvider); ok {
+		if drv, card, err := ci.ChipInfo(context.Background()); err != nil {
+			a.log.Debug("chip info unavailable", "device", key, "err", err)
+		} else {
+			e.driver, e.card = drv, card
+		}
+	}
+
 	a.mu.Lock()
 	a.devices[key] = e
 	a.mu.Unlock()
@@ -378,7 +408,7 @@ func (a *App) publishDevices(force bool) {
 		views = append(views, v)
 
 		if old, ok := a.lastViews[v.Identity.Key]; !ok ||
-			old.Status != v.Status || old.Connected != v.Connected || old.BusyHolder != v.BusyHolder {
+			old.Status != v.Status || old.Connected != v.Connected || old.Holder != v.Holder {
 			dirty = true
 
 			if old.Status != v.Status {
@@ -441,10 +471,10 @@ func (a *App) Devices() []DeviceView {
 // deviceViewOf builds one published view from a locked entry.
 func deviceViewOf(e *devEntry, streaming map[string]bool) DeviceView {
 	return DeviceView{
-		Identity:   e.identity,
-		Status:     statusOfLocked(e, streaming),
-		Connected:  e.connected,
-		BusyHolder: e.holder,
+		Identity:  e.identity,
+		Status:    statusOfLocked(e, streaming),
+		Connected: e.connected,
+		Holder:    e.holder,
 	}
 }
 
@@ -517,7 +547,11 @@ func (a *App) noteBusy(key string) {
 }
 
 // noteFree records that an operation succeeded against the capture lane
-// (an applied S_FMT proves no external streamer) and clears stale evidence.
+// (an applied S_FMT proves no external streamer was active) and clears
+// stale busy/gone evidence. The holder scan result is NOT cleared: a free
+// lane does not disprove that a process still holds the node open, which
+// keeps the uncertain Possibly-in-use state until the next monitor cycle
+// re-derives it (D020).
 func (a *App) noteFree(key string) {
 	a.mu.Lock()
 	e := a.devices[key]
@@ -530,7 +564,6 @@ func (a *App) noteFree(key string) {
 
 	e.busy = false
 	e.gone = false
-	e.holder = ""
 	a.mu.Unlock()
 
 	a.publishDevices(false)

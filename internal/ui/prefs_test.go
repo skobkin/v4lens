@@ -115,3 +115,25 @@ func TestPreferencesProbeActiveSeedsAndPersists(t *testing.T) {
 		t.Fatalf("probe interval = %d, want 10", got.ProbeIntervalSeconds)
 	}
 }
+
+// The automatic probe of verified-compatible devices is ON by default
+// (D020) and the checkbox is its user-accessible opt-out.
+func TestPreferencesAutoProbeKnownSeedsAndPersists(t *testing.T) {
+	cfg, p := prefsFixture(t, 2)
+
+	if !p.probeKnown.Checked {
+		t.Fatal("auto-probe known-compatible seeded off; want on (default, D020)")
+	}
+
+	p.probeKnown.SetChecked(false)
+	p.apply()
+
+	got, err := cfg.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+
+	if got.AutoProbeCompatible() {
+		t.Fatal("auto-probe opt-out not persisted")
+	}
+}

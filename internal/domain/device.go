@@ -97,7 +97,9 @@ const (
 )
 
 // DeviceStatus is the truthful, evidence-derived device state shown in the
-// UI. Busy appears only when an operation result classified it so.
+// UI. Busy appears only when an operation result classified it so;
+// PossibleUse marks explicitly uncertain passive evidence (an external
+// process holds the node open) and never claims a confirmed conflict.
 type DeviceStatus int8
 
 const (
@@ -105,6 +107,12 @@ const (
 	StatusAvailable
 	StatusPreviewing
 	StatusBusy
+
+	// StatusPossibleUse is the explicitly uncertain state for passive
+	// evidence: one or more external processes hold the device node open
+	// (D020). An open fd neither proves nor disproves streaming — this
+	// state must never be presented as a confirmed busy/conflict.
+	StatusPossibleUse
 )
 
 // String returns a short human-readable status name.
@@ -122,6 +130,9 @@ func (s DeviceStatus) String() string {
 	case StatusBusy:
 
 		return "Busy"
+	case StatusPossibleUse:
+
+		return "Possibly in use"
 	default:
 
 		return "Unknown"

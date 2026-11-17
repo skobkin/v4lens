@@ -16,6 +16,7 @@ func TestEmbeddedIconsResolve(t *testing.T) {
 		CameraIconAvailable,
 		CameraIconBusy,
 		CameraIconPreviewing,
+		CameraIconPossible,
 		CrosshairIcon,
 		StarIcon,
 		PowerIcon,
@@ -53,6 +54,7 @@ func TestStateIconsHaveExplicitFills(t *testing.T) {
 		{CameraIconAvailable, "#3fb950"},
 		{CameraIconBusy, "#d29922"},
 		{CameraIconPreviewing, "#3b82f6"},
+		{CameraIconPossible, "#e3b341"},
 	}
 
 	for _, tc := range cases {
