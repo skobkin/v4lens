@@ -99,7 +99,7 @@ func newHarness(t *testing.T, seed map[string]string) *harness {
 		backends: map[string]*fakebackend.Backend{},
 	}
 
-	h.app = h.mustNew()
+	h.app = h.newApp(nil)
 
 	return h
 }
@@ -117,25 +117,6 @@ func (h *harness) openBackend(id domain.DeviceIdentity) (device.Handle, error) {
 	h.backends[id.Key] = b
 
 	return b, nil
-}
-
-func (h *harness) mustNew() *App {
-	t := h.t
-
-	app, err := New(Options{
-		Config:      h.cfg,
-		Profiles:    h.stores,
-		OpenBackend: h.openBackend,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if h.events == nil {
-		h.events, _ = app.Bus().Subscribe()
-	}
-
-	return app
 }
 
 func (h *harness) seedProfile(name string, mutate func(*profile.Profile)) {

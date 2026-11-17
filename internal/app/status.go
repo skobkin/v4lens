@@ -67,6 +67,14 @@ func (a *App) startMonitor() {
 	}()
 }
 
+// publishHeartbeat is how often the monitor republishes the device views
+// unconditionally. Diff-based publishing records a view as published the
+// moment the bus accepts it — but the bus drops a subscriber's OLDEST
+// queued events under backlog, so a delivered-to-nobody DevicesChanged
+// would otherwise stay invisible forever. The heartbeat heals a dropped
+// publication within one period.
+const publishHeartbeat = 15 * time.Second
+
 // runStatusMonitor waits for the cycle timer, a nudge or shutdown, then
 // resolves. The timer is rebuilt every iteration so a probe-interval
 // preference change applies without ticker resets. Changes are published
@@ -88,6 +96,10 @@ func (a *App) runStatusMonitor() {
 		}
 
 		a.resolveStatuses()
+
+		if time.Since(a.lastPublished()) >= publishHeartbeat {
+			a.publishDevices(true)
+		}
 	}
 }
 
@@ -129,7 +141,7 @@ func (a *App) resolveStatuses() {
 	a.probeCandidates(candidates)
 	a.resolveHolders()
 
-	a.publishDevices()
+	a.publishDevices(false)
 }
 
 // probeCandidate reports whether this entry should be probed this cycle:
@@ -176,6 +188,14 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 
 		err := a.opts.ProbeBusy(c.node)
 
+		// Re-check after the probe as well: an own preview or capture
+		// transaction that started while the detached probe was in flight
+		// makes the result unsound (it may have raced our own stream setup
+		// on the same node), so it must not become evidence.
+		if !a.probeStillValid(c) {
+			continue
+		}
+
 		a.mu.Lock()
 		e := a.devices[c.key]
 
@@ -205,9 +225,11 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 // resolveHolders refreshes the diagnostic holder process names of ALL
 // busy devices every cycle. Rescanning (instead of filling only empty
 // names) keeps the displayed holder current when the holding process
-// changes while the device stays continuously busy; publishDevices diffs
-// the resulting views, so a changed name is republished. Runs on the
-// monitor goroutine — never on the UI thread.
+// changes while the device stays continuously busy, and an unresolvable
+// holder (scan returns nothing) clears the stale name instead of keeping
+// it forever. publishDevices diffs the resulting views, so a changed or
+// cleared name is republished. Runs on the monitor goroutine — never on
+// the UI thread.
 func (a *App) resolveHolders() {
 	if a.opts.Holders == nil {
 		return
@@ -229,9 +251,6 @@ func (a *App) resolveHolders() {
 
 	for key, node := range nodes {
 		names := a.opts.Holders(node)
-		if len(names) == 0 {
-			continue
-		}
 
 		a.mu.Lock()
 

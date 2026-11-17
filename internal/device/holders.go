@@ -2,6 +2,7 @@ package device
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -63,13 +64,13 @@ func HolderNames(procRoot, node string) []string {
 
 // pidHoldsNode reports whether any fd of one process links to node.
 func pidHoldsNode(procRoot, pid, node string) bool {
-	fds, err := os.ReadDir(procRoot + "/" + pid + "/fd")
+	fds, err := os.ReadDir(filepath.Join(procRoot, pid, "fd"))
 	if err != nil {
 		return false
 	}
 
 	for _, fd := range fds {
-		target, err := os.Readlink(procRoot + "/" + pid + "/fd/" + fd.Name())
+		target, err := os.Readlink(filepath.Join(procRoot, pid, "fd", fd.Name()))
 		if err != nil {
 			continue // fd closed between readdir and readlink
 		}
@@ -88,7 +89,7 @@ func pidHoldsNode(procRoot, pid, node string) bool {
 
 // readComm reads one process name (trimmed).
 func readComm(procRoot, pid string) (string, error) {
-	b, err := os.ReadFile(procRoot + "/" + pid + "/comm") //nolint:gosec // path is /proc plus a numeric PID directory name
+	b, err := os.ReadFile(filepath.Join(procRoot, pid, "comm")) //nolint:gosec // path is /proc plus a numeric PID directory name
 	if err != nil {
 		return "", err
 	}

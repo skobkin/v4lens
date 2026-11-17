@@ -34,10 +34,13 @@ type StreamActivity interface {
 	// for reconfiguration) — the set the app layer claims as Previewing.
 	StreamingKeys() []string
 
-	// HeldKeys reports keys whose pipeline still holds the capture lane,
-	// including failed pipelines that never released their stream fd. The
-	// status monitor suppresses node probing for these — a probe would
-	// EBUSY against our own stream.
+	// HeldKeys reports keys whose pipeline still holds the capture lane:
+	// live or suspended previews, mid-run failures that keep the stream fd,
+	// and pipelines currently being torn down. Start-time failures (no
+	// decoder, failed open) hold nothing and must NOT be reported — probe
+	// suppression for them would hide a real external owner forever. The
+	// status monitor suppresses node probing for these keys — a probe
+	// would EBUSY against our own stream.
 	HeldKeys() []string
 }
 
@@ -92,6 +95,9 @@ type App struct {
 	// publisher diffs against it (not against an intra-cycle snapshot), so
 	// transitions that complete between monitor cycles are still published.
 	lastViews map[string]DeviceView
+	// published is when a DevicesChanged last went out on the bus; the
+	// monitor heartbeat uses it to heal a dropped publication.
+	published time.Time
 
 	mu      sync.Mutex
 	devices map[string]*devEntry
@@ -281,7 +287,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 		a.mu.Unlock()
 
 		if corroborated {
-			a.publishDevices()
+			a.publishDevices(false)
 		}
 
 		return true // already up
@@ -311,7 +317,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 
 	a.log.Info("device connected", "device", key, "node", h.Node())
 
-	a.publishDevices()
+	a.publishDevices(false)
 	a.refreshSnapshots(key)
 
 	return true
@@ -336,16 +342,17 @@ func (a *App) deviceDisappeared(key string) {
 
 	a.log.Info("device disconnected", "device", key)
 
-	a.publishDevices()
+	a.publishDevices(false)
 }
 
 // publishDevices derives the current device views and publishes
 // DevicesChanged only when the published view set actually differs from
-// the last one (status, holder detail or connectedness per key). All
-// DevicesChanged publishers go through here, so a transition that
-// completes between two monitor cycles is still published by the cycle
-// that first observes it.
-func (a *App) publishDevices() {
+// the last one (status, holder detail or connectedness per key), unless
+// force is set (the monitor heartbeat heals an event dropped by subscriber
+// backlog). All DevicesChanged publishers go through here, so a transition
+// that completes between two monitor cycles is still published by the
+// cycle that first observes it.
+func (a *App) publishDevices(force bool) {
 	// Lock order: the streaming set must be fetched BEFORE a.mu — never
 	// nest the activity source's mutex inside the app's.
 	streaming := a.streamingSet()
@@ -369,20 +376,35 @@ func (a *App) publishDevices() {
 		}
 	}
 
-	last := make(map[string]DeviceView, len(views))
+	if !dirty && !force {
+		a.mu.Unlock()
 
-	for _, v := range views {
-		last[v.Identity.Key] = v
+		return
 	}
-
-	sortViews(views)
-	a.lastViews = last
-
-	a.mu.Unlock()
 
 	if dirty {
-		a.bus.Publish(DevicesChanged{Devices: views})
+		last := make(map[string]DeviceView, len(views))
+
+		for _, v := range views {
+			last[v.Identity.Key] = v
+		}
+
+		sortViews(views)
+		a.lastViews = last
 	}
+
+	a.published = time.Now()
+	a.mu.Unlock()
+
+	a.bus.Publish(DevicesChanged{Devices: views})
+}
+
+// lastPublished reports when a DevicesChanged last went out on the bus.
+func (a *App) lastPublished() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.published
 }
 
 // Devices returns the current device views (identity + state).
@@ -415,36 +437,33 @@ func deviceViewOf(e *devEntry, streaming map[string]bool) DeviceView {
 	}
 }
 
-// streamingSet snapshots which device keys V4Lens itself currently streams
-// (the Previewing claim). Must be called BEFORE taking a.mu (see Devices).
-func (a *App) streamingSet() map[string]bool {
+// activityKeys snapshots one key set from the activity source (nil-safe).
+// Both callers MUST be invoked BEFORE taking a.mu (see Devices) — never
+// nest the activity source's mutex inside the app's.
+func (a *App) activityKeys(fetch func(StreamActivity) []string) map[string]bool {
 	set := map[string]bool{}
 
 	if a.opts.Activity == nil {
 		return set
 	}
 
-	for _, k := range a.opts.Activity.StreamingKeys() {
+	for _, k := range fetch(a.opts.Activity) {
 		set[k] = true
 	}
 
 	return set
 }
 
+// streamingSet snapshots which device keys V4Lens itself currently streams
+// (the Previewing claim).
+func (a *App) streamingSet() map[string]bool {
+	return a.activityKeys(StreamActivity.StreamingKeys)
+}
+
 // heldSet snapshots which device keys V4Lens's pipelines still hold the
-// capture lane for (probe suppression). Must be called BEFORE taking a.mu.
+// capture lane for (probe suppression).
 func (a *App) heldSet() map[string]bool {
-	set := map[string]bool{}
-
-	if a.opts.Activity == nil {
-		return set
-	}
-
-	for _, k := range a.opts.Activity.HeldKeys() {
-		set[k] = true
-	}
-
-	return set
+	return a.activityKeys(StreamActivity.HeldKeys)
 }
 
 // sortViews orders device views deterministically by stable device key, so
@@ -479,7 +498,7 @@ func (a *App) noteBusy(key string) {
 
 	a.mu.Unlock()
 
-	a.publishDevices()
+	a.publishDevices(false)
 
 	if changed {
 		a.NudgeStatusMonitor()
@@ -503,7 +522,7 @@ func (a *App) noteFree(key string) {
 	e.holder = ""
 	a.mu.Unlock()
 
-	a.publishDevices()
+	a.publishDevices(false)
 }
 
 // txnBegin marks a capture transaction in flight on one device (probes are
@@ -836,6 +855,11 @@ func (a *App) UpdatePrefs(prefs config.Prefs) error {
 	}
 
 	a.bus.Publish(PrefsChanged{Prefs: prefs})
+
+	// The monitor rebuilds its timer only when a cycle fires; nudge so a
+	// changed probe interval (e.g. 300 s → 1 s) applies without waiting out
+	// the old period.
+	a.NudgeStatusMonitor()
 
 	return nil
 }

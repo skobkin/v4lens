@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,38 +15,83 @@ import (
 )
 
 // probeScript is a scriptable ProbeBusy: one node, one current result, a
-// call counter (the fixture device always uses /dev/video0).
+// call counter (the fixture device always uses /dev/video0). All fields
+// are mutex-guarded: the monitor reads them from its own goroutine and its
+// periodic tick can fire at any moment, not only after a test's nudge.
 type probeScript struct {
+	mu     sync.Mutex
 	result error
 	calls  int
 }
 
 func (p *probeScript) probe(node string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	p.calls++
 
 	return p.result
 }
 
+func (p *probeScript) set(result error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.result = result
+}
+
+func (p *probeScript) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.calls
+}
+
 // holderScript is a scriptable Holders lookup.
 type holderScript struct {
+	mu    sync.Mutex
 	names []string
 }
 
 func (h *holderScript) holders(node string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	return h.names
+}
+
+func (h *holderScript) set(names []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.names = names
 }
 
 // fakeActivity is a scriptable StreamActivity.
 type fakeActivity struct {
+	mu   sync.Mutex
 	keys []string
 }
 
 func (f *fakeActivity) StreamingKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	return f.keys
 }
 
 func (f *fakeActivity) HeldKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	return f.keys
+}
+
+func (f *fakeActivity) set(keys []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.keys = keys
 }
 
 // newApp builds a second App over the harness stores with extra options,
@@ -123,7 +169,7 @@ func TestProbeAvailableToBusy(t *testing.T) {
 
 	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
 
-	probe.result = busyProbeErr()
+	probe.set(busyProbeErr())
 	h.app.NudgeStatusMonitor()
 
 	dc := h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
@@ -132,7 +178,7 @@ func TestProbeAvailableToBusy(t *testing.T) {
 		t.Fatalf("busy holder = %q, want obs", dc.Devices[0].BusyHolder)
 	}
 
-	if probe.calls == 0 {
+	if probe.callCount() == 0 {
 		t.Fatal("probe never ran")
 	}
 }
@@ -160,8 +206,8 @@ func TestBusyRecovery(t *testing.T) {
 
 	h.awaitDeviceStatus(domain.StatusBusy, 2*time.Second)
 
-	probe.result = nil
-	holders.names = nil
+	probe.set(nil)
+	holders.set(nil)
 	h.app.NudgeStatusMonitor()
 
 	dc := h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
@@ -279,13 +325,13 @@ func TestPreviewTransitionPublishes(t *testing.T) {
 
 	// Own stream opens while no cycle is running: Previewing must reach
 	// the UI on the next resolution (nudge or periodic tick).
-	activity.keys = []string{testKey}
+	activity.set([]string{testKey})
 	h.app.noteFree(testKey)
 
 	h.awaitDeviceStatus(domain.StatusPreviewing, time.Second)
 
 	// And the reverse transition, resolved by a monitor cycle.
-	activity.keys = nil
+	activity.set(nil)
 	h.app.NudgeStatusMonitor()
 
 	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
@@ -338,7 +384,7 @@ func TestPreviewingSuppressesProbe(t *testing.T) {
 	for {
 		select {
 		case <-deadline:
-			if probe.calls != 0 {
+			if probe.callCount() != 0 {
 				t.Fatalf("probe ran %d times while streaming; want suppressed", probe.calls)
 			}
 
@@ -348,7 +394,7 @@ func TestPreviewingSuppressesProbe(t *testing.T) {
 
 			return
 		case <-time.After(50 * time.Millisecond):
-			if probe.calls != 0 {
+			if probe.callCount() != 0 {
 				t.Fatalf("probe ran while streaming; want suppressed")
 			}
 		}

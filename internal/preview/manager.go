@@ -16,6 +16,11 @@ type Manager struct {
 
 	mu        sync.Mutex
 	pipelines map[string]*Pipeline
+	// stopping holds keys whose pipeline is inside Stop() right now: the
+	// stream fd is released partway through Stop, but HeldKeys must keep
+	// reporting the key until the fd is actually closed, or a monitor cycle
+	// racing the teardown would probe V4Lens's own stream.
+	stopping map[string]bool
 }
 
 // NewManager builds an empty manager.
@@ -24,7 +29,12 @@ func NewManager(open Opener, log *slog.Logger) *Manager {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	return &Manager{open: open, log: log, pipelines: map[string]*Pipeline{}}
+	return &Manager{
+		open:      open,
+		log:       log,
+		pipelines: map[string]*Pipeline{},
+		stopping:  map[string]bool{},
+	}
 }
 
 // PipelineFor returns the pipeline for key, creating it on first use. The
@@ -53,16 +63,34 @@ func (m *Manager) Lookup(key string) *Pipeline {
 }
 
 // StopKey stops and discards one device's pipeline (window closed, device
-// gone).
+// gone, preview switched to another device). The key is marked stopping
+// before the stop runs and the pipeline leaves the map only after Stop has
+// fully returned, so HeldKeys stays truthful for the whole teardown; a
+// pipeline created for the same key while the stop runs (an immediate
+// device switch) is not deleted.
 func (m *Manager) StopKey(key string) {
 	m.mu.Lock()
 	p := m.pipelines[key]
-	delete(m.pipelines, key)
+
+	if p == nil {
+		m.mu.Unlock()
+
+		return
+	}
+
+	m.stopping[key] = true
 	m.mu.Unlock()
 
-	if p != nil {
-		p.Stop()
+	p.Stop()
+
+	m.mu.Lock()
+	delete(m.stopping, key)
+
+	if m.pipelines[key] == p {
+		delete(m.pipelines, key)
 	}
+
+	m.mu.Unlock()
 }
 
 // StreamingKeys returns the device keys with a live own preview or one
@@ -86,20 +114,25 @@ func (m *Manager) StreamingKeys() []string {
 }
 
 // HeldKeys returns the device keys whose pipeline still holds the capture
-// lane: streaming, frozen (the resume would race a probe), and errored or
-// unsupported pipelines (a mid-run failure leaves the stream fd, STREAMON
-// and MMAP buffers held — the pipeline releases them only on Stop). The
-// status monitor suppresses node probing for these devices — a probe
-// would report EBUSY against V4Lens's own stream.
+// lane: streaming, frozen (the resume would race a probe), failed or
+// unsupported pipelines that actually hold the stream fd (a mid-run failure
+// keeps the fd, STREAMON and MMAP buffers until Stop — start-time failures
+// hold nothing and must not suppress probing), and pipelines currently
+// being torn down by StopKey. The status monitor suppresses node probing
+// for these devices — a probe would report EBUSY against V4Lens's own
+// stream.
 func (m *Manager) HeldKeys() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	var keys []string
 
+	for key := range m.stopping {
+		keys = append(keys, key)
+	}
+
 	for key, p := range m.pipelines {
-		switch st, _ := p.State(); st {
-		case StateStreaming, StateFrozen, StateError, StateUnsupported:
+		if !m.stopping[key] && p.holdsLane() {
 			keys = append(keys, key)
 		}
 	}
@@ -107,14 +140,16 @@ func (m *Manager) HeldKeys() []string {
 	return keys
 }
 
-// StopAll stops every pipeline (app shutdown).
+// StopAll stops every pipeline (app shutdown). Keys stay marked stopping
+// for the duration so a monitor cycle racing the shutdown cannot probe a
+// stream that is still being released.
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	all := make([]*Pipeline, 0, len(m.pipelines))
 
 	for k, p := range m.pipelines {
 		all = append(all, p)
-		delete(m.pipelines, k)
+		m.stopping[k] = true
 	}
 
 	m.mu.Unlock()
@@ -122,6 +157,11 @@ func (m *Manager) StopAll() {
 	for _, p := range all {
 		p.Stop()
 	}
+
+	m.mu.Lock()
+	m.pipelines = map[string]*Pipeline{}
+	m.stopping = map[string]bool{}
+	m.mu.Unlock()
 }
 
 // SuspendForReconfigure implements profile.StreamOwner: freeze this

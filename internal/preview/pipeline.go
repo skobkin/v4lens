@@ -147,6 +147,29 @@ func (p *Pipeline) State() (State, string) {
 	return p.state, p.detail
 }
 
+// holdsLane reports whether the pipeline still holds the capture lane:
+// streaming and suspended pipelines hold it by definition, and a mid-run
+// failure keeps the stream fd, STREAMON and MMAP buffers until Stop.
+// Start-time failures hold nothing: an unsupported FOURCC never opens a
+// stream, and open errors (EBUSY, I/O) close the fd on every path — probe
+// suppression for those states would hide a real external owner forever.
+func (p *Pipeline) holdsLane() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	switch p.state {
+	case StateStreaming, StateFrozen:
+
+		return true
+	case StateError, StateUnsupported:
+
+		return p.stream != nil
+	default:
+
+		return false
+	}
+}
+
 func (p *Pipeline) setStateLocked(state State, detail string) {
 	p.state = state
 	p.detail = detail

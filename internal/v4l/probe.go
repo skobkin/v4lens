@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -32,12 +33,23 @@ func ProbeBusy(node string) error {
 
 	defer func() { _ = file.Close() }()
 
-	pix, err := GetFormat(file.Fd())
-	if err != nil {
+	fd := file.Fd()
+
+	// Raw structs, deliberately not GetFormat/SetFormat: the typed
+	// PixFormat view does not carry the driver-managed fields (colorspace,
+	// flags, ycbcr_enc, quantization, xfer_func), so marshaling through it
+	// would S_FMT zeroed values over the driver's colorimetry — rewriting
+	// the live format of a free device. The write-back must echo the G_FMT
+	// result byte-identically to honor the documented no-op contract
+	// (D013/D014, D018).
+	var f v4l2Format
+	f.Type = bufTypeVideoCapture
+
+	if err := ioctl(fd, ReqsOf().GFmt, unsafe.Pointer(&f)); err != nil { //nolint:gosec // pointer to local uapi struct
 		return classifyProbeErr(fmt.Errorf("G_FMT %s: %w", node, err))
 	}
 
-	if _, err := SetFormat(file.Fd(), pix); err != nil {
+	if err := ioctl(fd, ReqsOf().SFmt, unsafe.Pointer(&f)); err != nil { //nolint:gosec // pointer to local uapi struct
 		return classifyProbeErr(fmt.Errorf("S_FMT %s: %w", node, err))
 	}
 

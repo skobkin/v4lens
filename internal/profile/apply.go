@@ -224,7 +224,7 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 		return effective, CaptureOutcome{
 			Attempted: true,
 			Status:    StepApplied,
-			Reason:    resumeStream(ctx, resume, effective, reason),
+			Reason:    resumeStream(ctx, resume, effective, reason, "applied, but preview restart failed"),
 			Effective: &effective,
 		}
 	case errors.Is(err, domain.ErrBusy):
@@ -233,7 +233,7 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 		// not succeed — resume with the just-read configuration; the
 		// restart may itself fail while the external owner holds the lane,
 		// and resumeStream records that failure.
-		msg := resumeStream(ctx, resume, current, "")
+		msg := resumeStream(ctx, resume, current, reason, "preview restart failed")
 		if msg != "" {
 			msg = "; " + msg
 		}
@@ -246,7 +246,7 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 	default:
 		// Same rule: a failed transaction must not leave the preview frozen
 		// for a reconfiguration that never happened.
-		msg := resumeStream(ctx, resume, current, "")
+		msg := resumeStream(ctx, resume, current, reason, "preview restart failed")
 		if msg != "" {
 			msg = err.Error() + "; " + msg
 		} else {
@@ -257,15 +257,19 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 	}
 }
 
-// resumeStream restarts our own preview with the effective configuration,
-// appending any failure to the outcome reason.
-func resumeStream(ctx context.Context, resume func(context.Context, domain.CaptureConfig) error, effective domain.CaptureConfig, reason string) string {
+// resumeStream restarts our own preview with the given configuration,
+// appending any restart failure to the outcome reason. failNote prefixes
+// the restart failure and must match the transaction result — "applied,
+// but preview restart failed" after a successful transaction, plain
+// "preview restart failed" when the capture step was skipped or failed
+// (nothing was applied, and the dialog must not claim otherwise).
+func resumeStream(ctx context.Context, resume func(context.Context, domain.CaptureConfig) error, effective domain.CaptureConfig, reason, failNote string) string {
 	if resume == nil {
 		return reason
 	}
 
 	if rerr := resume(ctx, effective); rerr != nil {
-		r := fmt.Sprintf("applied, but preview restart failed: %v", rerr)
+		r := fmt.Sprintf("%s: %v", failNote, rerr)
 		if reason != "" {
 			r = reason + "; " + r
 		}

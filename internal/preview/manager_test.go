@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -135,4 +136,47 @@ func TestManagerHeldKeys(t *testing.T) {
 	if got := m.HeldKeys(); got != nil {
 		t.Fatalf("held after StopKey = %v, want nil", got)
 	}
+}
+
+// TestManagerHeldKeysExcludesFdlessStates: start-time failures hold no
+// capture lane — an unsupported FOURCC never opens a stream and a failed
+// open closes its fd on every path — so they must not suppress probing.
+// Only mid-run failures that keep the fd (covered above via the live
+// stream) may.
+func TestManagerHeldKeysExcludesFdlessStates(t *testing.T) {
+	op := newFakeOpener()
+	m := NewManager(op.open, nil)
+
+	p := m.PipelineFor("dev-a")
+
+	if err := p.Start(context.Background(), domain.CaptureConfig{FourCC: "RGGB", Width: 4, Height: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, _ := p.State(); st != StateUnsupported {
+		t.Fatalf("unsupported start state = %v, want Unsupported", st)
+	}
+
+	if got := m.HeldKeys(); got != nil {
+		t.Fatalf("unsupported pipeline held = %v, want nil", got)
+	}
+
+	op.mu.Lock()
+	op.err = errors.New("open failed")
+	op.mu.Unlock()
+
+	q := m.PipelineFor("dev-b")
+
+	if err := q.Start(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitState(t, q, StateError)
+
+	if got := m.HeldKeys(); got != nil {
+		t.Fatalf("failed-open pipeline held = %v, want nil", got)
+	}
+
+	m.StopKey("dev-a")
+	m.StopKey("dev-b")
 }
