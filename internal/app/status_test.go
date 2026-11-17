@@ -148,6 +148,19 @@ func busyProbeErr() error {
 	return fmt.Errorf("S_FMT /dev/video0: %w", domain.ErrBusy)
 }
 
+// enableActiveProbe turns the opt-in active usage probe on for the app's
+// session (D019: the mutating probe never runs unless explicitly enabled).
+func enableActiveProbe(h *harness) {
+	h.t.Helper()
+
+	prefs := h.app.Prefs()
+	prefs.ProbeActive = true
+
+	if err := h.app.UpdatePrefs(prefs); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func TestProbeAvailableToBusy(t *testing.T) {
 	h := newHarness(t, nil)
 	defer h.app.Stop()
@@ -168,6 +181,8 @@ func TestProbeAvailableToBusy(t *testing.T) {
 	}
 
 	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	enableActiveProbe(h)
 
 	probe.set(busyProbeErr())
 	h.app.NudgeStatusMonitor()
@@ -201,6 +216,8 @@ func TestBusyRecovery(t *testing.T) {
 	if !h.app.deviceAppeared(identityFor(testKey)) {
 		t.Fatal("device did not appear")
 	}
+
+	enableActiveProbe(h)
 
 	h.app.NudgeStatusMonitor()
 
@@ -273,6 +290,8 @@ func TestOpBusyHolderGetsPublished(t *testing.T) {
 	}
 
 	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	enableActiveProbe(h)
 
 	// Operation evidence, then the nudge: the cycle re-confirms busy and
 	// resolves the holder.
@@ -375,6 +394,8 @@ func TestPreviewingSuppressesProbe(t *testing.T) {
 	// The appear publication already derives Previewing from the activity.
 	h.awaitDeviceStatus(domain.StatusPreviewing, time.Second)
 
+	enableActiveProbe(h)
+
 	h.app.NudgeStatusMonitor()
 
 	// Give the monitor a bounded window to (wrongly) probe; suppression
@@ -401,6 +422,65 @@ func TestPreviewingSuppressesProbe(t *testing.T) {
 	}
 }
 
+// TestProbeDisabledByDefault: the active probe is opt-in (D019) — it must
+// not run unconditionally, and with it disabled nothing else may disprove
+// sticky busy evidence: inability to prove usage is not proof of idleness.
+// Recovery to Available requires the explicitly enabled probe or a
+// successful operation against the lane.
+func TestProbeDisabledByDefault(t *testing.T) {
+	h := newHarness(t, nil)
+	defer h.app.Stop()
+
+	probe := &probeScript{result: busyProbeErr()}
+
+	h.app = h.newApp(func(o *Options) {
+		o.ProbeBusy = probe.probe
+	})
+
+	h.app.Start()
+	defer h.app.Stop()
+
+	if !h.app.deviceAppeared(identityFor(testKey)) {
+		t.Fatal("device did not appear")
+	}
+
+	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	// A configured probe never fires while the preference is off.
+	h.app.NudgeStatusMonitor()
+
+	if got := probe.callCount(); got != 0 {
+		t.Fatalf("probe ran %d times while disabled, want 0", got)
+	}
+
+	if dv := h.app.Devices(); dv[0].Status != domain.StatusAvailable {
+		t.Fatalf("status = %v while probe disabled, want Available", dv[0].Status)
+	}
+
+	// Operation evidence marks busy; monitor cycles must NOT clear it
+	// while the probe stays disabled.
+	h.app.noteBusy(testKey)
+	h.awaitDeviceStatus(domain.StatusBusy, time.Second)
+
+	h.app.NudgeStatusMonitor()
+
+	if got := probe.callCount(); got != 0 {
+		t.Fatalf("probe ran %d times while disabled, want 0", got)
+	}
+
+	if dv := h.app.Devices(); dv[0].Status != domain.StatusBusy {
+		t.Fatalf("status = %v without disproving evidence, want Busy", dv[0].Status)
+	}
+
+	// Enabling the probe lets a free result disprove the evidence.
+	enableActiveProbe(h)
+
+	probe.set(nil)
+	h.app.NudgeStatusMonitor()
+
+	h.awaitDeviceStatus(domain.StatusAvailable, 2*time.Second)
+}
+
 func TestProbeDisconnected(t *testing.T) {
 	h := newHarness(t, nil)
 	defer h.app.Stop()
@@ -421,6 +501,8 @@ func TestProbeDisconnected(t *testing.T) {
 	}
 
 	h.awaitDeviceStatus(domain.StatusAvailable, time.Second)
+
+	enableActiveProbe(h)
 
 	h.app.NudgeStatusMonitor()
 

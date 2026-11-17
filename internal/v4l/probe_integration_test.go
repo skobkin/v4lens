@@ -1,8 +1,10 @@
 //go:build integration
 
-// Real-device verification of the usage probe (D018): the verified no-op
-// G_FMT → identical S_FMT transaction must report EBUSY exactly while an
-// owner streams. Run manually on the development machine only:
+// Real-device verification of the usage probe (D018, D019): the active
+// G_FMT → identical S_FMT transaction (opt-in by preference; the probe is
+// a mutating ioctl pair with driver-dependent behavior) must report EBUSY
+// exactly while an owner streams — without disturbing that stream. Run
+// manually on the development machine only:
 //
 //	go test -tags integration -run TestProbeBusy ./internal/v4l/ -v
 //
@@ -14,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -79,6 +82,16 @@ func TestProbeBusyDetectsOwnStream(t *testing.T) {
 	err = ProbeBusy(node)
 	if !errors.Is(err, domain.ErrBusy) {
 		t.Fatalf("probe during own stream = %v, want ErrBusy", err)
+	}
+
+	// Usage detection must never disturb the detected stream: after the
+	// probe's EBUSY, the stream must still deliver frames.
+	select {
+	case <-st.Frames():
+	case err := <-st.Err():
+		t.Fatalf("stream disturbed by the probe: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream delivered no frame within 2 s after the probe")
 	}
 
 	_ = st.Stop()

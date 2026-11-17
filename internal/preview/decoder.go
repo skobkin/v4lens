@@ -14,17 +14,20 @@ import (
 
 // Decoder converts one raw frame into an image, consuming the effective
 // FrameLayout (driver stride/padding — never an assumption from
-// FOURCC+width+height). Decoded images are published to the UI and must be
-// treated as immutable afterwards.
+// FOURCC+width+height). Images returned by Decode are freshly allocated
+// and safe to publish directly.
 type Decoder interface {
 	Decode(data []byte, layout domain.FrameLayout) (image.Image, error)
 	Supported(cc domain.FOURCC) bool
 }
 
 // ReusableDecoder is implemented by decoders that can refill a previous
-// image in place. The pipeline's bounded publication ring (3 slots) only
-// refills a slot three publications after it was published, so the UI can
-// safely hold a reference in the meantime.
+// image in place. The refilled image is the PIPELINE'S PRIVATE SCRATCH
+// buffer: it is never published — each publication is a fresh immutable
+// snapshot copied out of the scratch image — so the UI may hold a
+// reference to a published frame for any length of time. Implementations
+// must return the (possibly reallocated) *image.YCbCr scratch from
+// DecodeInto; the snapshot path copies its planes stride-aware.
 type ReusableDecoder interface {
 	Decoder
 	// DecodeInto decodes into prev when prev is a reusable image with

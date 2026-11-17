@@ -17,27 +17,29 @@ var trayIconNeutral = theme.NewThemedResource(resources.CameraIcon)
 // Tray icon state colors: the aggregate device usage is visible without
 // opening anything. The state icons are static SVGs with explicit fills
 // (a themed resource would re-tint the state color away); the neutral mark
-// stays themed and re-tints on color-scheme changes (D016, D018).
+// stays themed and re-tints on color-scheme changes (D016, D018, D019).
+//
+// Aggregation derives ONLY from each device's effective Status — never
+// from Connected alone: a device whose resolved status is Disconnected
+// (scanner-absent, or the probe saw the node vanish while the scanner has
+// not corroborated yet) must not turn the tray green.
 //
 //	trayIconFor(devices):
-//	  any busy        → amber
-//	  else any preview→ blue
-//	  else any present→ green
-//	  none present    → neutral themed mark
+//	  any Busy        → amber
+//	  else any Previewing → blue
+//	  else any Available  → green
+//	  otherwise       → neutral themed mark
 func trayIconFor(devices []app.DeviceView) fyne.Resource {
-	anyBusy, anyPreview, anyPresent := false, false, false
+	anyBusy, anyPreview, anyAvailable := false, false, false
 
 	for _, d := range devices {
-		switch {
-		case d.Status == domain.StatusBusy:
+		switch d.Status {
+		case domain.StatusBusy:
 			anyBusy = true
-		case d.Status == domain.StatusPreviewing:
+		case domain.StatusPreviewing:
 			anyPreview = true
-		case d.Connected:
-			// Presence is connectedness: a device the probe saw vanish is
-			// still present until the scanner corroborates (D018), so it
-			// keeps the tray green.
-			anyPresent = true
+		case domain.StatusAvailable:
+			anyAvailable = true
 		}
 	}
 
@@ -48,7 +50,7 @@ func trayIconFor(devices []app.DeviceView) fyne.Resource {
 	case anyPreview:
 
 		return resources.CameraIconPreviewing
-	case anyPresent:
+	case anyAvailable:
 
 		return resources.CameraIconAvailable
 	default:

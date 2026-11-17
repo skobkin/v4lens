@@ -11,13 +11,27 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
-// ProbeBusy reports whether node currently has a streaming owner. It opens
-// a detached short-lived fd and performs the verified no-op probe
-// (D013/D014): G_FMT, then S_FMT with the IDENTICAL just-read values —
-// while any fd has buffers allocated or is streaming, the kernel answers
-// EBUSY; otherwise writing the just-read values back is a no-op that does
-// not disturb anyone. Callers MUST NOT probe while their own stream or
-// capture transaction is active (the probe would EBUSY against ourselves).
+// ProbeBusy runs the ACTIVE usage probe for node: it opens a detached
+// short-lived fd, performs G_FMT, then S_FMT with the IDENTICAL just-read
+// raw struct. While any fd has buffers allocated or is streaming, drivers
+// with streaming exclusivity answer EBUSY (verified on uvcvideo,
+// D013/D014); a nil result proves the format lane was writable.
+//
+// S_FMT is a MUTATING ioctl on every driver. The kernel does not guarantee
+// that writing back the just-read values is side-effect-free, and on
+// drivers WITHOUT streaming exclusivity the write-back rewrites the
+// device-global format even while another application streams — the
+// verified EBUSY-while-streaming behavior is a uvcvideo property, not a
+// portable guarantee. There is also NO portable non-mutating busy probe:
+// G_FMT and TRY_FMT both succeed while streaming (D013), so passive
+// detection can only come from V4Lens's own operation results. The probe
+// therefore runs ONLY when explicitly enabled in Preferences
+// (config.Prefs.ProbeActive, D019), never unconditionally, and callers
+// serialize it against V4Lens's own capture-lane sequences (stream setup,
+// detached capture transactions) through the app LaneGate — state checks
+// before/after the ioctl cannot rule out an interleaving write-back.
+// A nil result (free) may clear sticky busy evidence; an inconclusive or
+// disabled probe never does.
 //
 // Error taxonomy (classifyProbeErr): EBUSY wraps domain.ErrBusy; a vanished
 // node wraps domain.ErrDisconnected; any other error passes through so the
@@ -40,8 +54,8 @@ func ProbeBusy(node string) error {
 	// flags, ycbcr_enc, quantization, xfer_func), so marshaling through it
 	// would S_FMT zeroed values over the driver's colorimetry — rewriting
 	// the live format of a free device. The write-back must echo the G_FMT
-	// result byte-identically to honor the documented no-op contract
-	// (D013/D014, D018).
+	// result byte-identically to keep this probe as non-invasive as S_FMT
+	// can possibly be (D013/D014, D018, D019) — still a mutating ioctl.
 	var f v4l2Format
 	f.Type = bufTypeVideoCapture
 

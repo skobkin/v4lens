@@ -35,6 +35,14 @@ type Prefs struct {
 	// 0 or a missing key means the default.
 	ProbeIntervalSeconds int `yaml:"probe_interval_seconds"`
 
+	// ProbeActive enables the OPT-IN periodic usage probe (D019): a
+	// detached fd runs G_FMT then S_FMT with the identical just-read
+	// values — a MUTATING ioctl pair whose behavior is driver-dependent
+	// (drivers without streaming exclusivity would let the write-back
+	// rewrite the format under an external streamer). Off by default:
+	// status then moves only on operation evidence and preview lifecycle.
+	ProbeActive bool `yaml:"probe_active"`
+
 	// Defaults maps a stable device key to its default profile name.
 	Defaults map[string]string `yaml:"default_profiles,omitempty"`
 }
@@ -48,6 +56,7 @@ func Default() Prefs {
 		LogLevel:             "info",
 		LogToFile:            true,
 		ProbeIntervalSeconds: DefaultProbeIntervalSeconds,
+		ProbeActive:          false, // the mutating probe is opt-in (D019)
 		Defaults:             map[string]string{},
 	}
 }

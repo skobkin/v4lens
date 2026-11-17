@@ -1,10 +1,12 @@
 package preview
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,9 +206,27 @@ func TestPipelineStreamsLatestFrames(t *testing.T) {
 	}
 }
 
+// checksumYCbCr folds one published image's planes into a single value.
+func checksumYCbCr(img *image.YCbCr) uint64 {
+	var acc uint64
+
+	for _, v := range img.Y {
+		acc += uint64(v)
+	}
+
+	for _, v := range img.Cb {
+		acc += uint64(v)
+	}
+
+	for _, v := range img.Cr {
+		acc += uint64(v)
+	}
+
+	return acc
+}
+
 // TestPipelinePublishedPixelsImmutable holds a reference to a published
-// frame across two subsequent publications — the 3-slot ring must not
-// touch its pixels.
+// frame across subsequent publications — its pixels must never change.
 func TestPipelinePublishedPixelsImmutable(t *testing.T) {
 	p, _, s := startUYVYPipeline(t)
 	defer p.Stop()
@@ -219,27 +239,109 @@ func TestPipelinePublishedPixelsImmutable(t *testing.T) {
 		t.Fatalf("published %T", first.Img)
 	}
 
-	sum := func(img *image.YCbCr) uint64 {
-		var acc uint64
+	before := checksumYCbCr(held)
 
-		for _, v := range img.Y {
-			acc += uint64(v)
-		}
-
-		return acc
-	}
-
-	before := sum(held)
-
-	// Two more publications (ring size 3: slot 0 is only refilled on the
-	// fourth publication).
 	s.sendFrame(uyvyFrame(4, 2, 100))
 	waitState(t, p, StateStreaming)
 	s.sendFrame(uyvyFrame(4, 2, 200))
 	waitState(t, p, StateStreaming)
 
-	if after := sum(held); after != before {
+	if after := checksumYCbCr(held); after != before {
 		t.Fatalf("published image mutated: checksum %d -> %d", before, after)
+	}
+}
+
+// TestPipelinePublishedSnapshotSurvivesPublicationBurst is the regression
+// test for immutable publication snapshots: a consumer holds a published
+// frame across SIX subsequent publications (the old 3-slot ring reused its
+// backing memory on the fourth) while a second goroutine reads the held
+// image the whole time — exactly the delayed-UI-consumption pattern that
+// raced the decoder before. With -race, any shared backing between the
+// decoder scratch and a published image trips here; deterministically, the
+// held image must still byte-match a fresh decode of the same frame.
+func TestPipelinePublishedSnapshotSurvivesPublicationBurst(t *testing.T) {
+	p, _, s := startUYVYPipeline(t)
+	defer p.Stop()
+
+	f0 := uyvyFrame(4, 2, 0)
+
+	s.sendFrame(f0)
+	first := waitState(t, p, StateStreaming)
+
+	held, ok := first.Img.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("published %T, want *image.YCbCr", first.Img)
+	}
+
+	ref, err := For("UYVY").Decode(f0.Data, f0.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refYCbCr, ok := ref.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("reference decode %T, want *image.YCbCr", ref)
+	}
+
+	// A reader on another goroutine exercises the immutability contract
+	// under the race detector while the decoder keeps refilling scratch.
+	var (
+		stop    = make(chan struct{})
+		done    = make(chan struct{})
+		readSum atomic.Uint64
+	)
+
+	go func() {
+		defer close(done)
+
+		for {
+			select {
+			case <-stop:
+
+				return
+			default:
+				readSum.Add(checksumYCbCr(held))
+				runtime.Gosched()
+			}
+		}
+	}()
+
+	// Publish six more frames while the reader holds frame 0; the latest
+	// slot may skip intermediate seqs, so the loop only requires the sixth
+	// publication to have happened.
+	go func() {
+		for salt := byte(40); salt <= 240; salt += 40 {
+			s.sendFrame(uyvyFrame(4, 2, salt))
+		}
+	}()
+
+	deadline := time.After(3 * time.Second)
+	var last = first
+
+	for last.Seq < first.Seq+6 {
+		select {
+		case ev := <-p.Events():
+			if ev.State == StateStreaming {
+				last = ev
+			}
+		case <-deadline:
+			t.Fatalf("burst not consumed: seq %d < %d", last.Seq, first.Seq+6)
+		}
+	}
+
+	close(stop)
+	<-done
+
+	if readSum.Load() == 0 {
+		t.Fatal("reader never observed the held image")
+	}
+
+	if after := checksumYCbCr(held); after != checksumYCbCr(refYCbCr) {
+		t.Fatalf("held frame corrupted across the burst: %d != %d", after, checksumYCbCr(refYCbCr))
+	}
+
+	if !bytes.Equal(held.Y, refYCbCr.Y) || !bytes.Equal(held.Cb, refYCbCr.Cb) || !bytes.Equal(held.Cr, refYCbCr.Cr) {
+		t.Fatal("held frame planes diverged from a fresh decode of the same frame")
 	}
 }
 

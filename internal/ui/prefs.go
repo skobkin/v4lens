@@ -53,6 +53,7 @@ type PreferencesWindow struct {
 	logLevel        *widget.Select
 	logToFile       *widget.Check
 	probeInterval   *widget.Select
+	probeActive     *widget.Check
 	applyBtn        *widget.Button
 }
 
@@ -87,6 +88,11 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 	p.probeInterval.PlaceHolder = "(custom)"
 	p.probeInterval.SetSelected(probeIntervalLabel(prefs.ProbeIntervalSeconds))
 
+	// The active usage probe is opt-in (D019): it is a mutating ioctl pair
+	// with driver-dependent behavior, so the label names the risk.
+	p.probeActive = widget.NewCheck("Actively probe device usage (driver-dependent; performs a format write-back)", nil)
+	p.probeActive.SetChecked(prefs.ProbeActive)
+
 	p.applyBtn = widget.NewButton("Apply", p.apply)
 
 	form := widget.NewForm(
@@ -95,6 +101,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 		widget.NewFormItem("Notifications", p.notifyIssues),
 		widget.NewFormItem("Logging", p.logLevel),
 		widget.NewFormItem("Logging", p.logToFile),
+		widget.NewFormItem("Device status", p.probeActive),
 		widget.NewFormItem("Device status", p.probeInterval),
 	)
 
@@ -103,7 +110,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 		container.NewHBox(p.applyBtn),
 	))
 
-	p.win.Resize(fyne.NewSize(420, 300))
+	p.win.Resize(fyne.NewSize(420, 340))
 
 	return p
 }
@@ -119,6 +126,7 @@ func (p *PreferencesWindow) apply() {
 	prefs.ApplyOnStart = p.applyOnStart.Checked
 	prefs.NotifyApplyIssues = p.notifyIssues.Checked
 	prefs.LogToFile = p.logToFile.Checked
+	prefs.ProbeActive = p.probeActive.Checked
 
 	if p.logLevel.Selected != "" {
 		prefs.LogLevel = p.logLevel.Selected

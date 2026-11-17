@@ -184,7 +184,7 @@ func TestStatusDotStates(t *testing.T) {
 		{"available", true, domain.StatusAvailable, "", theme.ColorNameSuccess, "Available"},
 		{"previewing", true, domain.StatusPreviewing, "", theme.ColorNamePrimary, "Previewing"},
 		{"busy", true, domain.StatusBusy, "", theme.ColorNameWarning, "Busy"},
-		{"busy with holder", true, domain.StatusBusy, "obs", theme.ColorNameWarning, "Busy · obs"},
+		{"busy with holder", true, domain.StatusBusy, "obs", theme.ColorNameWarning, "Busy · held open by obs (best-effort)"},
 		{"gone while connected", true, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
 		{"disconnected", false, domain.StatusDisconnected, "", theme.ColorNameDisabled, "Disconnected"},
 	}

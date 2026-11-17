@@ -25,7 +25,7 @@ The device status indicator uses the truthful vocabulary of PRODUCT_SPEC §3:
 
 - green `Available` — present and controllable;
 - primary-blue `Previewing` — V4Lens itself owns an active preview;
-- amber `Busy`, optionally `Busy · <process>` — an operation result or the periodic usage probe saw the device held by a streamer; the suffix is a best-effort holder process name (diagnostic detail only);
+- amber `Busy`, optionally `Busy · held open by <process> (best-effort)` — an operation result or the (opt-in) active usage probe saw evidence of a holder; the suffix lists the processes with the device open — a best-effort diagnostic that does not attribute the active stream (an open fd is not proof of streaming);
 - neutral `Disconnected`.
 
 Below it:
@@ -215,7 +215,7 @@ Each device has its own profile submenu. Selecting a profile applies it immediat
 
 `Start with system` and `Apply profile on start` are the same settings shown in Preferences, not duplicate state.
 
-The tray icon reflects the aggregate device state (D018): amber while any device is busy, else blue while any is previewing, else green while any device is present; with no present device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
+The tray icon reflects the aggregate device state (D018, D019): amber while any device's effective status is Busy, else blue while any is Previewing, else green while any device's effective status is Available; a device whose resolved status is Disconnected — even one the scanner still lists as connected — never turns the tray green. With no usable device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
 
 ## 10. Preferences window
 
@@ -226,7 +226,7 @@ Separate small window. MVP settings:
 - Notify on meaningful partial/default-profile apply failures
 - Log level: debug / info / warn / error
 - Log to file
-- Device status probe interval: 1 s / 2 s (default) / 5 s / 10 s / 30 s
+- Device status: active usage probe (opt-in, off by default — DECISION_LOG D019) and its probe interval: 1 s / 2 s (default) / 5 s / 10 s / 30 s
 
 Avoid turning Preferences into a second camera-control UI.
 

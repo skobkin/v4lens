@@ -88,3 +88,30 @@ func TestPreferencesProbeIntervalCustomValuePreserved(t *testing.T) {
 		t.Fatalf("custom probe interval = %d, want preserved 7", got.ProbeIntervalSeconds)
 	}
 }
+
+// The active usage probe is opt-in (D019): the checkbox seeds off by
+// default, and enabling it persists with the rest of the preference set.
+func TestPreferencesProbeActiveSeedsAndPersists(t *testing.T) {
+	cfg, p := prefsFixture(t, 2)
+
+	if p.probeActive.Checked {
+		t.Fatal("active probe seeded checked; want off (opt-in, D019)")
+	}
+
+	p.probeActive.SetChecked(true)
+	p.probeInterval.SetSelected("10 s")
+	p.apply()
+
+	got, err := cfg.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+
+	if !got.ProbeActive {
+		t.Fatal("enabled active probe not persisted")
+	}
+
+	if got.ProbeIntervalSeconds != 10 {
+		t.Fatalf("probe interval = %d, want 10", got.ProbeIntervalSeconds)
+	}
+}

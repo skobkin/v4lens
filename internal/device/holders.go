@@ -13,10 +13,13 @@ const maxHolderNames = 3
 
 // HolderNames returns the process names (comm) holding node open, best
 // effort, excluding our own PID. Unreadable entries (permission denied,
-// vanished processes, races) are silently skipped. This is diagnostic
-// DISPLAY detail only — never evidence for the Busy state itself
-// (ARCHITECTURE §9: process probing must not claim comprehensive knowledge
-// of external users). procRoot is normally "/proc"; tests inject a fixture.
+// vanished processes, races) are silently skipped. This identifies
+// processes with an open fd on the node — NOT necessarily the owner of the
+// active stream — so callers must present the names as best-effort
+// diagnostic detail, never as definitive attribution of camera usage, and
+// never as evidence for the Busy state itself (ARCHITECTURE §9: process
+// probing must not claim comprehensive knowledge of external users).
+// procRoot is normally "/proc"; tests inject a fixture.
 func HolderNames(procRoot, node string) []string {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {

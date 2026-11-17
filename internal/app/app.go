@@ -63,10 +63,19 @@ type Options struct {
 	// preview integration exists).
 	StreamOwner profile.StreamOwner
 
-	// ProbeBusy reports busy evidence for one device node (production: the
-	// v4l G_FMT→S_FMT no-op probe). Nil disables node probing; status then
-	// moves only on operation results and preview lifecycle.
+	// ProbeBusy runs the ACTIVE usage probe for one device node (D019;
+	// production: the v4l G_FMT→S_FMT probe — a MUTATING ioctl pair).
+	// It only runs when the probe preference (config.Prefs.ProbeActive) is
+	// enabled; nil disables node probing entirely, and status then moves
+	// only on operation results and preview lifecycle.
 	ProbeBusy func(node string) error
+
+	// Lane serializes the probe against V4Lens's own mutating capture-lane
+	// sequences: production wraps the device handle with GateHandle using
+	// the same gate, so the probe's format write-back can never interleave
+	// with stream setup or a detached capture transaction. Nil (tests) runs
+	// the probe ungated.
+	Lane *LaneGate
 
 	// Holders resolves diagnostic holder process names for a busy node
 	// (production: the /proc scan). Nil disables the detail.

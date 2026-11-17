@@ -60,9 +60,10 @@ func (s State) String() string {
 }
 
 // Event is one preview update for the UI. Img is the latest decoded image
-// (nil unless Streaming/Frozen). Published pixels are immutable until the
-// 3-slot ring reuses their slot — three publications later; receivers must
-// re-load the newest event every render tick and never write into images.
+// (nil unless Streaming/Frozen). Published images are IMMUTABLE snapshots:
+// the pipeline never mutates or reuses their backing memory after
+// publication, so receivers may retain them for any length of time and
+// read them from any goroutine.
 type Event struct {
 	Key    string
 	State  State
@@ -88,10 +89,11 @@ type pubFrame struct {
 }
 
 // Pipeline runs the streaming lane for one device: capture loop (prompt
-// drain + decode) → bounded 3-slot publication ring → latest-slot atomic
-// swap → render ticker ≤30 fps → events. Format reconfiguration suspends
-// (Frozen, stream fd released) and resumes the stream — the concrete
-// implementation behind the app-layer StreamOwner contract.
+// drain + decode into a private scratch buffer) → immutable snapshot
+// publication → latest-slot atomic swap → render ticker ≤30 fps → events.
+// Format reconfiguration suspends (Frozen, stream fd released) and resumes
+// the stream — the concrete implementation behind the app-layer StreamOwner
+// contract.
 type Pipeline struct {
 	key         string
 	open        Opener
@@ -316,13 +318,15 @@ func (p *Pipeline) run(ctx context.Context, gen int, stop chan struct{}, cfg dom
 }
 
 // captureLoop drains frames promptly (never blocking the driver buffer
-// return), decodes into the bounded publication ring and stores the
-// newest decoded frame in the latest slot.
+// return), decodes into the pipeline-private scratch image and stores an
+// immutable snapshot of the newest decoded frame in the latest slot.
 func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 	var (
-		slots [3]image.Image
-		next  int
-		seq   uint64
+		// scratch is the reusable decoders' private refill buffer. It never
+		// escapes the capture goroutine: every publication is a fresh
+		// immutable snapshot copied out of it (decodeFrame).
+		scratch image.Image
+		seq     uint64
 	)
 
 	suspended := func() bool {
@@ -366,7 +370,7 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 				return
 			}
 
-			img, derr := p.decodeFrame(f, &slots, &next, &seq)
+			img, derr := p.decodeFrame(f, &scratch, &seq)
 			if derr != nil {
 				continue // state/detail already updated for the UI
 			}
@@ -378,10 +382,16 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 	}
 }
 
-// decodeFrame decodes one frame, reusing a publication slot when the
-// decoder supports in-place refill (bounded at 3 buffers; a slot is only
-// refilled three publications after it was published).
-func (p *Pipeline) decodeFrame(f domain.Frame, slots *[3]image.Image, next *int, seq *uint64) (image.Image, error) {
+// decodeFrame decodes one frame and returns the image to PUBLISH. Reusable
+// decoders refill the pipeline-private scratch image, and the published
+// value is a fresh immutable snapshot copied out of it: the UI (the Fyne
+// canvas) may retain a published image for arbitrarily long and rasterize
+// it on its own schedule, so reusing published backing memory — the old
+// 3-slot ring — raced the decoder's next refill and could show torn
+// frames. Memory stays bounded: one scratch image, one latest slot, and
+// the bounded drop-oldest event channel; snapshots are garbage-collected
+// as soon as the UI moves past them.
+func (p *Pipeline) decodeFrame(f domain.Frame, scratch *image.Image, seq *uint64) (image.Image, error) {
 	dec := For(f.Layout.FourCC)
 
 	if dec == nil {
@@ -396,19 +406,68 @@ func (p *Pipeline) decodeFrame(f domain.Frame, slots *[3]image.Image, next *int,
 	}
 
 	if rd, ok := dec.(ReusableDecoder); ok {
-		img, err := rd.DecodeInto(f.Data, f.Layout, slots[*next])
+		img, err := rd.DecodeInto(f.Data, f.Layout, *scratch)
 		if err != nil {
 			return nil, err
 		}
 
-		slots[*next] = img
-		*next = (*next + 1) % len(slots)
+		*scratch = img
 
-		return img, nil
+		// Publish the immutable snapshot, never the scratch image itself.
+		// The reusable decoders' output shape is *image.YCbCr; a future
+		// different shape falls back to the fresh-image path.
+		if ycbcr, ok := img.(*image.YCbCr); ok {
+			return snapshotYCbCr(ycbcr), nil
+		}
+
+		return dec.Decode(f.Data, f.Layout)
 	}
 
 	// Fresh-image decoders (MJPEG): publication immutability is trivial.
 	return dec.Decode(f.Data, f.Layout)
+}
+
+// snapshotYCbCr deep-copies a *image.YCbCr into fresh memory, preserving
+// geometry, subsampling ratio and the source plane strides.
+func snapshotYCbCr(src *image.YCbCr) *image.YCbCr {
+	dst := image.NewYCbCr(src.Rect, src.SubsampleRatio)
+
+	copyPlane(dst.Y, dst.YStride, src.Y, src.YStride, src.Rect.Dy())
+
+	rows := chromaPlaneRows(src)
+	copyPlane(dst.Cb, dst.CStride, src.Cb, src.CStride, rows)
+	copyPlane(dst.Cr, dst.CStride, src.Cr, src.CStride, rows)
+
+	return dst
+}
+
+// chromaPlaneRows returns the chroma-plane row count for an image's
+// subsampling ratio (mirrors image.NewYCbCr's plane layout; the decoders
+// only produce 4:2:0 and 4:2:2, both handled here).
+func chromaPlaneRows(src *image.YCbCr) int {
+	h := src.Rect.Dy()
+
+	if src.SubsampleRatio == image.YCbCrSubsampleRatio420 {
+		return (h + 1) / 2
+	}
+
+	return h
+}
+
+// copyPlane copies rows of a byte plane between possibly different
+// strides, defensively bounded by both planes.
+func copyPlane(dst []byte, dstStride int, src []byte, srcStride int, rows int) {
+	width := min(dstStride, srcStride)
+
+	for row := range rows {
+		d, s := row*dstStride, row*srcStride
+
+		if d+width > len(dst) || s+width > len(src) {
+			return
+		}
+
+		copy(dst[d:d+width], src[s:s+width])
+	}
 }
 
 func (p *Pipeline) isStopped() bool {

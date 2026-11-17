@@ -157,12 +157,14 @@ func (e *devEntry) probeCandidate() bool {
 	return ep != nil && ep.CaptureCaps.SinglePlanar
 }
 
-// probeStillValid re-checks one snapshotted candidate immediately before
-// the detached probe runs. The cycle snapshot can be seconds old: a
-// capture transaction or an own-stream start that began after it must not
-// be probed (the probe's identical-value S_FMT write-back would race the
-// device-global capture format), and a device that vanished and
-// reappeared must not receive the old entry's result.
+// probeStillValid re-checks one snapshotted candidate around the detached
+// probe. The cycle snapshot can be seconds old, and the probe result must
+// not become evidence if it overlapped unsuppressed lane activity: a
+// capture transaction or an own-stream start that began after the
+// snapshot, or a teardown that raced the probe on the same node. The lane
+// gate (probeNode) is what actually rules out an interleaving write-back
+// with our own format writers; these checks are the residual hygiene for
+// the paths the gate does not cover (teardown) plus stale-entry safety.
 func (a *App) probeStillValid(t probeTarget) bool {
 	// Lock order: activity sets BEFORE a.mu.
 	held := a.heldSet()
@@ -173,11 +175,31 @@ func (a *App) probeStillValid(t probeTarget) bool {
 	return a.devices[t.key] == t.entry && t.entry.probeCandidate() && !held[t.key]
 }
 
+// probeNode runs one active usage probe under the lane gate: the probe's
+// G_FMT → S_FMT write-back is a mutating sequence, and only mutual
+// exclusion — not entry/exit state checks — can keep it from interleaving
+// with V4Lens's own stream setup or detached capture transactions (D019).
+func (a *App) probeNode(node string) (err error) {
+	if a.opts.Lane == nil {
+		return a.opts.ProbeBusy(node)
+	}
+
+	a.opts.Lane.Run(func() { err = a.opts.ProbeBusy(node) })
+
+	return err
+}
+
 // probeCandidates probes each candidate and applies the classification:
 // free → clear evidence, EBUSY → sticky busy, vanished node → Disconnected
 // until the scanner corroborates, anything else → keep the previous state.
+// Probing only runs when explicitly enabled (config.Prefs.ProbeActive,
+// D019): the probe is a mutating ioctl pair with driver-dependent
+// semantics, so default detection relies on passive evidence — V4Lens's
+// own operation results and preview lifecycle. A free probe result clears
+// sticky busy; a disabled or inconclusive probe never does (inability to
+// prove usage is not proof of idleness).
 func (a *App) probeCandidates(candidates []probeTarget) {
-	if a.opts.ProbeBusy == nil {
+	if a.opts.ProbeBusy == nil || !a.Prefs().ProbeActive {
 		return
 	}
 
@@ -186,12 +208,12 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 			continue
 		}
 
-		err := a.opts.ProbeBusy(c.node)
+		err := a.probeNode(c.node)
 
-		// Re-check after the probe as well: an own preview or capture
-		// transaction that started while the detached probe was in flight
-		// makes the result unsound (it may have raced our own stream setup
-		// on the same node), so it must not become evidence.
+		// Re-check after the probe as well: lane activity that started or
+		// tore down while the detached probe was in flight (the gate does
+		// not cover teardown) makes the result unsound, so it must not
+		// become evidence.
 		if !a.probeStillValid(c) {
 			continue
 		}

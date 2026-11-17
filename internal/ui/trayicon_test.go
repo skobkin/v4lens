@@ -15,9 +15,11 @@ func trayDevice(status domain.DeviceStatus, connected bool) app.DeviceView {
 	return app.DeviceView{Identity: syntheticIdentity(), Status: status, Connected: connected}
 }
 
-// TestTrayIconAggregate: the single tray mark aggregates all devices —
-// any busy wins, then any previewing, then any present device; no present
-// device keeps the neutral themed mark (D018).
+// TestTrayIconAggregate: the single tray mark aggregates all devices by
+// their EFFECTIVE status — any busy wins, then any previewing, then any
+// available; a device whose resolved status is Disconnected never
+// contributes green, even while the scanner still lists it as connected;
+// no usable device keeps the neutral themed mark (D018, D019).
 func TestTrayIconAggregate(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -27,10 +29,15 @@ func TestTrayIconAggregate(t *testing.T) {
 	}{
 		{"no devices", nil, "", true},
 		{"disconnected only", []app.DeviceView{trayDevice(domain.StatusDisconnected, false)}, "", true},
-		// A probe-gone device is still present until the scanner
-		// corroborates: connected keeps the tray green (D018).
-		{"probe-gone but still connected", []app.DeviceView{trayDevice(domain.StatusDisconnected, true)}, "camera-available.svg", false},
+		// Disconnected is judged from the effective status, not from
+		// Connected: a probe-gone device that the scanner has not
+		// corroborated yet must not turn the tray green (D019).
+		{"probe-gone but still connected", []app.DeviceView{trayDevice(domain.StatusDisconnected, true)}, "", true},
 		{"available", []app.DeviceView{trayDevice(domain.StatusAvailable, true)}, "camera-available.svg", false},
+		{"probe-gone beside available", []app.DeviceView{
+			trayDevice(domain.StatusDisconnected, true),
+			trayDevice(domain.StatusAvailable, true),
+		}, "camera-available.svg", false},
 		{"previewing", []app.DeviceView{trayDevice(domain.StatusPreviewing, true)}, "camera-previewing.svg", false},
 		{"busy wins over previewing", []app.DeviceView{
 			trayDevice(domain.StatusPreviewing, true),

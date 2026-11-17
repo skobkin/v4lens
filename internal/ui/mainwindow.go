@@ -491,14 +491,18 @@ func (m *MainWindow) updateStatusDot() {
 }
 
 // busyLabel renders the busy state with the best-effort holder process
-// name (resolved in the app layer — never on the UI thread). The plain
-// label comes from the domain vocabulary, not a UI-local copy.
+// name (resolved in the app layer — never on the UI thread). The holder
+// names come from a /proc scan of processes with the device OPEN: they are
+// explicitly best-effort diagnostic detail — an open fd does not prove an
+// active stream, so the wording must not present them as attribution of
+// the camera's usage (D019). The plain label comes from the domain
+// vocabulary, not a UI-local copy.
 func busyLabel(d app.DeviceView) string {
 	if d.BusyHolder == "" {
 		return d.Status.String()
 	}
 
-	return d.Status.String() + " · " + d.BusyHolder
+	return d.Status.String() + " · held open by " + d.BusyHolder + " (best-effort)"
 }
 
 // refreshProfiles reloads the profile list and the default marker.

@@ -98,6 +98,12 @@ func run() error {
 		return application.OpenStream(ctx, key, cfg)
 	}, logger)
 
+	// The lane gate serializes the (opt-in) usage probe against V4Lens's
+	// own mutating capture-lane sequences: the device handle routes stream
+	// setup and detached capture transactions through the same gate the
+	// status monitor probes under (D019).
+	lane := &app.LaneGate{}
+
 	application, err = app.New(app.Options{
 		Config:      config.NewStore(dirs.AppConfigFile()),
 		Profiles:    profile.NewStore(dirs.ProfilesRoot(), logger),
@@ -106,10 +112,16 @@ func run() error {
 		OpenBackend: func(identity domain.DeviceIdentity) (device.Handle, error) {
 			ep := identity.CaptureEndpoint()
 
-			return v4l.NewHandle(ep.Node)
+			h, err := v4l.NewHandle(ep.Node)
+			if err != nil {
+				return nil, err
+			}
+
+			return app.GateHandle(h, lane), nil
 		},
 		Roots:     device.DefaultRoots(v4l.ClassifyNode),
 		ProbeBusy: v4l.ProbeBusy,
+		Lane:      lane,
 		Holders:   func(node string) []string { return device.HolderNames("/proc", node) },
 		Activity:  previews,
 	})
