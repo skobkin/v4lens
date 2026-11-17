@@ -82,6 +82,13 @@ type laneGatedHandle struct {
 
 	lane *LaneGate
 	cc   device.CaptureConfigurer
+
+	// ci forwards the wrapped handle's QUERYCAP surface (the automatic
+	// probe policy's driver/card input, D020). The embedded device.Handle
+	// interface does not expose the optional method, so without this field
+	// the wrapper would hide ChipInfoProvider from the app's type
+	// assertion and NO device would ever be auto-probed.
+	ci device.ChipInfoProvider
 }
 
 // GateHandle wraps h so OpenStream and ConfigureDetached run inside lane.
@@ -89,8 +96,9 @@ type laneGatedHandle struct {
 // probe is serialized against these sequences.
 func GateHandle(h device.Handle, lane *LaneGate) device.Handle {
 	cc, _ := h.(device.CaptureConfigurer)
+	ci, _ := h.(device.ChipInfoProvider)
 
-	return laneGatedHandle{Handle: h, lane: lane, cc: cc}
+	return laneGatedHandle{Handle: h, lane: lane, cc: cc, ci: ci}
 }
 
 // OpenStream gates the whole stream-setup transaction (S_FMT, REQBUFS,
@@ -113,4 +121,17 @@ func (h laneGatedHandle) ConfigureDetached(ctx context.Context, cfg domain.Captu
 	h.lane.Run(func() { eff, err = h.cc.ConfigureDetached(ctx, cfg) })
 
 	return eff, err
+}
+
+// ChipInfo forwards the wrapped handle's QUERYCAP driver/card. The wrapper
+// always implements device.ChipInfoProvider: when the inner backend cannot
+// surface QUERYCAP it returns an ERROR — the app layer keeps driver/card
+// empty, and missing information must never make a device auto-compatible
+// (D020).
+func (h laneGatedHandle) ChipInfo(ctx context.Context) (driver, card string, err error) {
+	if h.ci == nil {
+		return "", "", fmt.Errorf("backend cannot surface QUERYCAP driver/card")
+	}
+
+	return h.ci.ChipInfo(ctx)
 }

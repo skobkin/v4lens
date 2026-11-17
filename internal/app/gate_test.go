@@ -64,6 +64,58 @@ func TestGateHandleMissingConfigurer(t *testing.T) {
 	}
 }
 
+// chipInfoStub adds QUERYCAP surfacing to a gate-test handle.
+type chipInfoStub struct {
+	gateProbeHandle
+
+	driver, card string
+}
+
+func (s *chipInfoStub) ChipInfo(context.Context) (string, string, error) {
+	return s.driver, s.card, nil
+}
+
+// TestGateHandleForwardsChipInfo: the optional QUERYCAP surface must
+// survive the wrapper — production wraps every handle with GateHandle, so
+// a wrapper that hid ChipInfoProvider would make deviceAppeared's type
+// assertion fail and silently disable automatic probing entirely (D020
+// blocker regression).
+func TestGateHandleForwardsChipInfo(t *testing.T) {
+	inner := &chipInfoStub{driver: "uvcvideo", card: "PW513: PW513"}
+	wrapped := GateHandle(inner, &LaneGate{})
+
+	ci, ok := wrapped.(device.ChipInfoProvider)
+	if !ok {
+		t.Fatal("GateHandle result must still implement ChipInfoProvider")
+	}
+
+	drv, card, err := ci.ChipInfo(context.Background())
+	if err != nil {
+		t.Fatalf("chip info through the wrapper: %v", err)
+	}
+
+	if drv != "uvcvideo" || card != "PW513: PW513" {
+		t.Fatalf("driver/card = %q/%q, want the inner handle's values", drv, card)
+	}
+}
+
+// TestGateHandleMissingChipInfoIsError: a backend without QUERYCAP
+// surfacing, wrapped in GateHandle, still satisfies ChipInfoProvider — and
+// the call must FAIL, so the app layer keeps driver/card empty. Missing
+// information must never make a device auto-compatible (D020).
+func TestGateHandleMissingChipInfoIsError(t *testing.T) {
+	wrapped := GateHandle(&gateBareHandle{}, &LaneGate{})
+
+	ci, ok := wrapped.(device.ChipInfoProvider)
+	if !ok {
+		t.Fatal("wrapper must always implement ChipInfoProvider so missing info surfaces as an error")
+	}
+
+	if _, _, err := ci.ChipInfo(context.Background()); err == nil {
+		t.Fatal("missing QUERYCAP must error, not report an empty success")
+	}
+}
+
 // gateBareHandle is a handle without the CaptureConfigurer capability.
 type gateBareHandle struct {
 	device.Handle
