@@ -71,11 +71,13 @@ type Options struct {
 	ProbeBusy func(node string) error
 
 	// Lane serializes the probe against V4Lens's own mutating capture-lane
-	// sequences: production wraps the device handle with GateHandle using
-	// the same gate, so the probe's format write-back can never interleave
-	// with stream setup or a detached capture transaction. Nil (tests) runs
-	// the probe ungated.
-	Lane *LaneGate
+	// sequences per device: production wraps the device handle with
+	// GateHandle using the SAME per-device gate from this set, so the
+	// probe's format write-back can never interleave with that device's
+	// stream setup or detached capture transaction. Different devices use
+	// different gates and never block one another. Nil (tests) runs the
+	// probe ungated.
+	Lane *GateSet
 
 	// Holders resolves diagnostic holder process names for a busy node
 	// (production: the /proc scan). Nil disables the detail.

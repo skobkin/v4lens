@@ -48,47 +48,6 @@ func (h *gateProbeHandle) section() {
 	h.done.Add(1)
 }
 
-// TestGateHandleSerializesCaptureLane: concurrent stream setups, detached
-// capture transactions and raw lane sections never overlap.
-func TestGateHandleSerializesCaptureLane(t *testing.T) {
-	lane := &LaneGate{}
-
-	inner := &gateProbeHandle{}
-	h := GateHandle(inner, lane)
-	cc := h.(device.CaptureConfigurer)
-
-	var wg sync.WaitGroup
-
-	for range 4 {
-		wg.Add(3)
-
-		go func() {
-			defer wg.Done()
-			_, _ = h.OpenStream(context.Background(), device.StreamConfig{})
-		}()
-		go func() {
-			defer wg.Done()
-			_, _ = cc.ConfigureDetached(context.Background(), domain.CaptureConfig{})
-		}()
-		go func() {
-			defer wg.Done()
-			lane.Run(func() {})
-		}()
-	}
-
-	wg.Wait()
-
-	if inner.overlap.Load() {
-		t.Fatal("gated capture-lane sections overlapped")
-	}
-
-	// 4 OpenStream + 4 ConfigureDetached sections; the 4 bare lane.Run
-	// goroutines run through the same gate but record nothing.
-	if got := inner.done.Load(); got != 8 {
-		t.Fatalf("gated sections completed = %d, want 8", got)
-	}
-}
-
 // TestGateHandleMissingConfigurer: the wrapper keeps profile.ApplyCapture's
 // capability assertion honest when the wrapped backend cannot configure
 // capture at all.
@@ -112,4 +71,119 @@ type gateBareHandle struct {
 
 func (h *gateBareHandle) OpenStream(context.Context, device.StreamConfig) (device.Stream, error) {
 	return nil, nil
+}
+
+// TestGateSetPerDeviceIdentity: the same stable key always yields the same
+// gate — the identity that keeps the probe serialized against that
+// device's own capture-lane mutations — while different keys get
+// independent gates.
+func TestGateSetPerDeviceIdentity(t *testing.T) {
+	set := NewGateSet()
+
+	ga1, ga2 := set.For("dev-a"), set.For("dev-a")
+
+	if ga1 != ga2 {
+		t.Fatal("same key must resolve to the same gate")
+	}
+
+	if ga1 == set.For("dev-b") {
+		t.Fatal("different keys must resolve to different gates")
+	}
+}
+
+// TestGateSetDevicesAreIndependent: while device A's lane is blocked (a
+// wedged stream setup, a slow probe), device B's capture-lane operations
+// must proceed — per-device gates mean one camera can never stall another.
+func TestGateSetDevicesAreIndependent(t *testing.T) {
+	set := NewGateSet()
+
+	// Hold device A's gate indefinitely (simulating a blocked operation).
+	aInside := make(chan struct{})
+	releaseA := make(chan struct{})
+
+	go set.For("dev-a").Run(func() {
+		close(aInside)
+		<-releaseA
+	})
+
+	<-aInside
+
+	// Device B: stream setup through its gated handle must complete while
+	// A is still held.
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		h := GateHandle(&gateProbeHandle{}, set.For("dev-b"))
+
+		if _, err := h.OpenStream(context.Background(), device.StreamConfig{}); err != nil {
+			t.Errorf("device B stream setup failed: %v", err)
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(releaseA)
+		t.Fatal("device B blocked behind device A's lane gate")
+	}
+
+	// The probe for device B uses the same per-device gate and proceeds too.
+	probeDone := make(chan struct{})
+
+	go func() {
+		defer close(probeDone)
+		set.For("dev-b").Run(func() {})
+	}()
+
+	select {
+	case <-probeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("device B probe blocked behind device A's lane gate")
+	}
+
+	close(releaseA)
+}
+
+// TestGateHandleSerializesSameDevice: the per-device gate still serializes
+// that device's capture-lane sequences against each other (stream setup vs
+// detached transaction vs a monitor-style section).
+func TestGateHandleSerializesSameDevice(t *testing.T) {
+	set := NewGateSet()
+
+	inner := &gateProbeHandle{}
+	h := GateHandle(inner, set.For("dev-key"))
+	cc := h.(device.CaptureConfigurer)
+
+	var wg sync.WaitGroup
+
+	for range 4 {
+		wg.Add(3)
+
+		go func() {
+			defer wg.Done()
+			_, _ = h.OpenStream(context.Background(), device.StreamConfig{})
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = cc.ConfigureDetached(context.Background(), domain.CaptureConfig{})
+		}()
+		go func() {
+			defer wg.Done()
+			set.For("dev-key").Run(func() {})
+		}()
+	}
+
+	wg.Wait()
+
+	if inner.overlap.Load() {
+		t.Fatal("gated capture-lane sections overlapped")
+	}
+
+	// 4 OpenStream + 4 ConfigureDetached sections; the 4 bare sections run
+	// through the same gate but record nothing.
+	if got := inner.done.Load(); got != 8 {
+		t.Fatalf("gated sections completed = %d, want 8", got)
+	}
 }

@@ -98,11 +98,12 @@ func run() error {
 		return application.OpenStream(ctx, key, cfg)
 	}, logger)
 
-	// The lane gate serializes the (opt-in) usage probe against V4Lens's
-	// own mutating capture-lane sequences: the device handle routes stream
-	// setup and detached capture transactions through the same gate the
-	// status monitor probes under (D019).
-	lane := &app.LaneGate{}
+	// Per-device lane gates serialize the (opt-in) usage probe against
+	// V4Lens's own mutating capture-lane sequences of the SAME device: the
+	// device handle routes stream setup and detached capture transactions
+	// through the gate of its stable key, the status monitor probes under
+	// the same gate — and different devices never block one another (D019).
+	lane := app.NewGateSet()
 
 	application, err = app.New(app.Options{
 		Config:      config.NewStore(dirs.AppConfigFile()),
@@ -117,7 +118,7 @@ func run() error {
 				return nil, err
 			}
 
-			return app.GateHandle(h, lane), nil
+			return app.GateHandle(h, lane.For(identity.Key)), nil
 		},
 		Roots:     device.DefaultRoots(v4l.ClassifyNode),
 		ProbeBusy: v4l.ProbeBusy,

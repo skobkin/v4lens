@@ -149,13 +149,16 @@ func waitState(t *testing.T, p *Pipeline, want State) Event {
 }
 
 // startYUYVPreview starts a pipeline over a UYVY 4x2 config and returns it
-// plus the opened stream.
+// plus the opened stream. Throttling is disabled so tests exercise the
+// per-frame publication mechanics deterministically (the production
+// cadence has its own test).
 func startUYVYPipeline(t *testing.T) (*Pipeline, *fakeOpener, *fakeStream) {
 	t.Helper()
 
 	op := newFakeOpener()
 	p := NewPipeline("dev-key", op.open, nil)
 	p.renderEvery = 5 * time.Millisecond
+	p.snapshotEvery = 0
 
 	if err := p.Start(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); err != nil {
 		t.Fatal(err)
@@ -342,6 +345,54 @@ func TestPipelinePublishedSnapshotSurvivesPublicationBurst(t *testing.T) {
 
 	if !bytes.Equal(held.Y, refYCbCr.Y) || !bytes.Equal(held.Cb, refYCbCr.Cb) || !bytes.Equal(held.Cr, refYCbCr.Cr) {
 		t.Fatal("held frame planes diverged from a fresh decode of the same frame")
+	}
+}
+
+// TestPipelineSnapshotThrottleDropsSupersededFrames: at the production
+// cadence (snapshotEvery = render ceiling), frames arriving within the
+// window are dropped before decode — the render ticker could only ever
+// show the newest one, so their decode work and immutable copies would be
+// discarded unread. The first frame of a generation and the next frame
+// after the window still publish, so the UI keeps advancing.
+func TestPipelineSnapshotThrottleDropsSupersededFrames(t *testing.T) {
+	op := newFakeOpener()
+	p := NewPipeline("dev-key", op.open, nil)
+	p.renderEvery = 5 * time.Millisecond
+	p.snapshotEvery = 80 * time.Millisecond
+
+	if err := p.Start(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+
+	s := op.waitOpened(t)
+
+	s.sendFrame(uyvyFrame(4, 2, 10))
+	first := waitState(t, p, StateStreaming)
+
+	// A fast burst inside the window: dropped before decode, no events.
+	for salt := byte(20); salt <= 60; salt += 10 {
+		s.sendFrame(uyvyFrame(4, 2, salt))
+	}
+
+	time.Sleep(120 * time.Millisecond) // let the window expire
+
+	s.sendFrame(uyvyFrame(4, 2, 70))
+	last := waitState(t, p, StateStreaming)
+
+	if last.Seq != first.Seq+1 {
+		t.Fatalf("superseded frames were published: seq %d -> %d, want +1", first.Seq, last.Seq)
+	}
+
+	img, ok := last.Img.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("published %T, want *image.YCbCr", last.Img)
+	}
+
+	// The published snapshot must be the frame AFTER the window (UYVY
+	// luma byte 0 of salt s is s+1), not a stale one.
+	if img.Y[0] != 71 {
+		t.Fatalf("published Y[0] = %d, want 71 (salt 70 frame)", img.Y[0])
 	}
 }
 

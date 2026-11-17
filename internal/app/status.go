@@ -175,16 +175,18 @@ func (a *App) probeStillValid(t probeTarget) bool {
 	return a.devices[t.key] == t.entry && t.entry.probeCandidate() && !held[t.key]
 }
 
-// probeNode runs one active usage probe under the lane gate: the probe's
-// G_FMT → S_FMT write-back is a mutating sequence, and only mutual
+// probeNode runs one active usage probe under the device's lane gate: the
+// probe's G_FMT → S_FMT write-back is a mutating sequence, and only mutual
 // exclusion — not entry/exit state checks — can keep it from interleaving
-// with V4Lens's own stream setup or detached capture transactions (D019).
-func (a *App) probeNode(node string) (err error) {
+// with V4Lens's own stream setup or detached capture transactions on the
+// SAME device (D019). Gates are per device (GateSet), so one camera's lane
+// activity never delays another camera's probe.
+func (a *App) probeNode(key, node string) (err error) {
 	if a.opts.Lane == nil {
 		return a.opts.ProbeBusy(node)
 	}
 
-	a.opts.Lane.Run(func() { err = a.opts.ProbeBusy(node) })
+	a.opts.Lane.For(key).Run(func() { err = a.opts.ProbeBusy(node) })
 
 	return err
 }
@@ -208,7 +210,7 @@ func (a *App) probeCandidates(candidates []probeTarget) {
 			continue
 		}
 
-		err := a.probeNode(c.node)
+		err := a.probeNode(c.key, c.node)
 
 		// Re-check after the probe as well: lane activity that started or
 		// tore down while the detached probe was in flight (the gate does

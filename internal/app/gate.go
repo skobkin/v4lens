@@ -43,6 +43,36 @@ func (g *LaneGate) Run(fn func()) {
 	fn()
 }
 
+// GateSet holds one LaneGate per stable device key. The active usage probe
+// and a device's capture-lane sequences share the per-device gate; devices
+// are independent by construction, so a blocked (or wedged) lane on one
+// camera never blocks another camera's probing, preview or applies.
+type GateSet struct {
+	mu    sync.Mutex
+	gates map[string]*LaneGate
+}
+
+// NewGateSet builds an empty gate set.
+func NewGateSet() *GateSet {
+	return &GateSet{gates: map[string]*LaneGate{}}
+}
+
+// For returns the gate of one stable device key, creating it on first use.
+// The same key always yields the same gate — that identity is what keeps
+// the probe serialized against the device's own capture-lane mutations.
+func (s *GateSet) For(key string) *LaneGate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	g, ok := s.gates[key]
+	if !ok {
+		g = &LaneGate{}
+		s.gates[key] = g
+	}
+
+	return g
+}
+
 // laneGatedHandle wraps a device handle so its mutating capture-lane
 // methods run inside the gate. Everything else passes through untouched:
 // ordinary control writes and format READS are single kernel-atomic

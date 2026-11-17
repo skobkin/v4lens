@@ -89,16 +89,18 @@ type pubFrame struct {
 }
 
 // Pipeline runs the streaming lane for one device: capture loop (prompt
-// drain + decode into a private scratch buffer) → immutable snapshot
-// publication → latest-slot atomic swap → render ticker ≤30 fps → events.
-// Format reconfiguration suspends (Frozen, stream fd released) and resumes
-// the stream — the concrete implementation behind the app-layer StreamOwner
+// drain; decode into a private scratch buffer only for frames the render
+// ceiling could still show) → immutable snapshot publication at ≤ the
+// render rate → latest-slot atomic swap → render ticker → events. Format
+// reconfiguration suspends (Frozen, stream fd released) and resumes the
+// stream — the concrete implementation behind the app-layer StreamOwner
 // contract.
 type Pipeline struct {
-	key         string
-	open        Opener
-	log         *slog.Logger
-	renderEvery time.Duration
+	key           string
+	open          Opener
+	log           *slog.Logger
+	renderEvery   time.Duration
+	snapshotEvery time.Duration
 
 	events chan Event
 
@@ -127,12 +129,13 @@ func NewPipeline(key string, open Opener, log *slog.Logger) *Pipeline {
 	}
 
 	return &Pipeline{
-		key:         key,
-		open:        open,
-		log:         log,
-		renderEvery: DefaultRenderInterval,
-		events:      make(chan Event, 8),
-		stopCh:      make(chan struct{}),
+		key:           key,
+		open:          open,
+		log:           log,
+		renderEvery:   DefaultRenderInterval,
+		snapshotEvery: DefaultRenderInterval,
+		events:        make(chan Event, 8),
+		stopCh:        make(chan struct{}),
 	}
 }
 
@@ -327,6 +330,10 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 		// immutable snapshot copied out of it (decodeFrame).
 		scratch image.Image
 		seq     uint64
+		// lastSnap is when this generation last published; zero means the
+		// first frame of the generation, which always publishes (the
+		// Frozen→Streaming resume depends on that).
+		lastSnap time.Time
 	)
 
 	suspended := func() bool {
@@ -370,12 +377,23 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 				return
 			}
 
+			// The render loop only ever displays the newest frame at the
+			// render ceiling, so a frame arriving within one snapshot
+			// window of the last publication would be superseded before
+			// any tick could show it. Drop it here: prompt driver-buffer
+			// drain with neither decode work nor an immutable copy that is
+			// destined for the garbage collector unread.
+			if !lastSnap.IsZero() && p.snapshotEvery > 0 && time.Since(lastSnap) < p.snapshotEvery {
+				continue
+			}
+
 			img, derr := p.decodeFrame(f, &scratch, &seq)
 			if derr != nil {
 				continue // state/detail already updated for the UI
 			}
 
 			seq++
+			lastSnap = time.Now()
 
 			p.latest.Store(&pubFrame{img: img, seq: seq, layout: f.Layout})
 		}
