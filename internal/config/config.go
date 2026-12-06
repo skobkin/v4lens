@@ -31,28 +31,6 @@ type Prefs struct {
 	// LogToFile routes logs to the XDG state log file instead of stderr.
 	LogToFile bool `yaml:"log_to_file"`
 
-	// ProbeIntervalSeconds is the device usage probe period (1–300 s).
-	// 0 or a missing key means the default.
-	ProbeIntervalSeconds int `yaml:"probe_interval_seconds"`
-
-	// ProbeActive enables the OPT-IN periodic usage probe for ALL devices
-	// (D019): a detached fd runs G_FMT then S_FMT with the identical
-	// just-read values — a MUTATING ioctl pair whose behavior is
-	// driver-dependent (drivers without streaming exclusivity would let
-	// the write-back rewrite the format under an external streamer). Off
-	// by default: unknown hardware then moves only on passive evidence.
-	ProbeActive bool `yaml:"probe_active"`
-
-	// ProbeKnownCompatible enables AUTOMATIC usage probing for the
-	// explicitly verified compatible driver/device combinations (D020,
-	// starting with AVerMedia PW513/uvcvideo — D013/D014). It is a pointer
-	// on purpose: a config file that predates the key must load as ENABLED
-	// (automatic usage indication is the point of issue #2) while still
-	// never mutating probes on unverified hardware. Sanitized always
-	// materializes the pointer, so the effective default is visible in the
-	// saved file. This is the user-accessible opt-out for D020.
-	ProbeKnownCompatible *bool `yaml:"probe_known_compatible,omitempty"`
-
 	// Defaults maps a stable device key to its default profile name.
 	Defaults map[string]string `yaml:"default_profiles,omitempty"`
 }
@@ -60,22 +38,13 @@ type Prefs struct {
 // Default returns the preference set used when no file exists yet.
 func Default() Prefs {
 	return Prefs{
-		StartWithSystem:      false,
-		ApplyOnStart:         true,
-		NotifyApplyIssues:    true,
-		LogLevel:             "info",
-		LogToFile:            true,
-		ProbeIntervalSeconds: DefaultProbeIntervalSeconds,
-		ProbeActive:          false, // probing ALL devices is opt-in (D019)
-		// Verified-compatible hardware probed automatically (D020).
-		ProbeKnownCompatible: boolPtr(true),
-		Defaults:             map[string]string{},
+		StartWithSystem:   false,
+		ApplyOnStart:      true,
+		NotifyApplyIssues: true,
+		LogLevel:          "info",
+		LogToFile:         true,
+		Defaults:          map[string]string{},
 	}
-}
-
-// boolPtr is the literal helper for the pointer preference fields.
-func boolPtr(v bool) *bool {
-	return &v
 }
 
 // Store loads and saves prefs.yaml content at one fixed path. It is safe for
@@ -112,12 +81,12 @@ func (s *Store) Load() (Prefs, error) {
 		return Prefs{}, fmt.Errorf("parse config %s: %w", s.path, err)
 	}
 
-	return prefs.Sanitized(), nil
+	return prefs.sanitized(), nil
 }
 
 // Save writes prefs atomically with 0600 permissions.
 func (s *Store) Save(prefs Prefs) error {
-	data, err := yaml.Marshal(prefs.Sanitized())
+	data, err := yaml.Marshal(prefs.sanitized())
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
@@ -129,33 +98,11 @@ func (s *Store) Save(prefs Prefs) error {
 	return nil
 }
 
-// DefaultProbeIntervalSeconds is the sanitized probe period when the stored
-// value is missing or unusable.
-const DefaultProbeIntervalSeconds = 2
-
-// MaxProbeIntervalSeconds caps the probe period so a stray config value
-// cannot silently disable usage detection.
-const MaxProbeIntervalSeconds = 300
-
-// Sanitized normalizes user-editable free-form fields so the rest of the
+// sanitized normalizes user-editable free-form fields so the rest of the
 // application can rely on sane values.
-func (p Prefs) Sanitized() Prefs {
+func (p Prefs) sanitized() Prefs {
 	if p.LogLevel == "" {
 		p.LogLevel = "info"
-	}
-
-	if p.ProbeIntervalSeconds <= 0 {
-		p.ProbeIntervalSeconds = DefaultProbeIntervalSeconds
-	}
-
-	if p.ProbeIntervalSeconds > MaxProbeIntervalSeconds {
-		p.ProbeIntervalSeconds = MaxProbeIntervalSeconds
-	}
-
-	// Materialize the pointer so a missing key both behaves as enabled and
-	// becomes VISIBLE as `probe_known_compatible: true` in the saved file.
-	if p.ProbeKnownCompatible == nil {
-		p.ProbeKnownCompatible = boolPtr(true)
 	}
 
 	if p.Defaults == nil {
@@ -163,10 +110,4 @@ func (p Prefs) Sanitized() Prefs {
 	}
 
 	return p
-}
-
-// AutoProbeCompatible reports whether usage probing runs automatically on
-// the verified compatible driver/device combinations (D020, opt-out).
-func (p Prefs) AutoProbeCompatible() bool {
-	return p.ProbeKnownCompatible == nil || *p.ProbeKnownCompatible
 }

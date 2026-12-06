@@ -18,10 +18,10 @@ import (
 // DefaultScanInterval is the sysfs hotplug poll period for the MVP.
 const DefaultScanInterval = 2 * time.Second
 
-// DefaultProbeInterval is the device usage probe period used when the
-// preference is unset. Derived from the config default so the two cannot
-// drift.
-const DefaultProbeInterval = config.DefaultProbeIntervalSeconds * time.Second
+// DefaultStatusInterval is the status monitor's cycle period: how often the
+// passive holder evidence is refreshed. It is a constant, not a preference —
+// the monitor performs no device I/O, only a /proc scan.
+const DefaultStatusInterval = 2 * time.Second
 
 // DefaultNotifyCooldown is the per-device minimum spacing between repeated
 // apply-issue publications, so persistent failures cannot spam.
@@ -33,15 +33,6 @@ type StreamActivity interface {
 	// StreamingKeys reports keys with a live own preview (or one suspended
 	// for reconfiguration) — the set the app layer claims as Previewing.
 	StreamingKeys() []string
-
-	// HeldKeys reports keys whose pipeline still holds the capture lane:
-	// live or suspended previews, mid-run failures that keep the stream fd,
-	// and pipelines currently being torn down. Start-time failures (no
-	// decoder, failed open) hold nothing and must NOT be reported — probe
-	// suppression for them would hide a real external owner forever. The
-	// status monitor suppresses node probing for these keys — a probe
-	// would EBUSY against our own stream.
-	HeldKeys() []string
 }
 
 // Options builds the App.
@@ -63,34 +54,11 @@ type Options struct {
 	// preview integration exists).
 	StreamOwner profile.StreamOwner
 
-	// ProbeBusy runs the ACTIVE usage probe for one device node (D019;
-	// production: the v4l G_FMT→S_FMT probe — a MUTATING ioctl pair).
-	// It only runs when the probe policy allows it: the probe-all
-	// preference (config.Prefs.ProbeActive) is enabled, or the device
-	// matches an explicitly verified compatible combination while
-	// config.Prefs.AutoProbeCompatible is unset (D020). Nil disables node
-	// probing entirely.
-	ProbeBusy func(node string) error
-
-	// AutoProbeCompatible is the verified-combination policy for the
-	// automatic probe (D020): production is v4l.ProbeAutoCompatible
-	// (uvcvideo + AVerMedia PW513, D013/D014 — never generalized). It
-	// receives the QUERYCAP driver and card from the device's
-	// ChipInfoProvider. Nil (or a false result) means the device is never
-	// probed automatically; passive indications still apply.
-	AutoProbeCompatible func(driver, card string) bool
-
-	// Lane serializes the probe against V4Lens's own mutating capture-lane
-	// sequences per device: production wraps the device handle with
-	// GateHandle using the SAME per-device gate from this set, so the
-	// probe's format write-back can never interleave with that device's
-	// stream setup or detached capture transaction. Different devices use
-	// different gates and never block one another. Nil (tests) runs the
-	// probe ungated.
-	Lane *GateSet
-
-	// Holders resolves diagnostic holder process names for a busy node
-	// (production: the /proc scan). Nil disables the detail.
+	// Holders resolves the best-effort names of the external processes
+	// that hold a capture node open (production: the /proc scan,
+	// device.HolderNames). It is the sole input of the uncertain
+	// Possibly-in-use state and the display detail of Busy (D018). Nil
+	// disables the passive holder evidence.
 	Holders func(node string) []string
 
 	// Activity reports our own streaming keys (production: preview
@@ -133,29 +101,14 @@ type devEntry struct {
 	sess      *device.Session
 	connected bool
 
-	// busy is sticky evidence: an operation or the probe saw
-	// domain.ErrBusy and nothing has disproven it yet.
+	// busy is sticky evidence: one of V4Lens's own operations saw
+	// domain.ErrBusy and no later operation of ours has disproven it.
 	busy bool
 
 	// holder is the best-effort holder process detail while busy and the
-	// passive determinant of the uncertain Possibly-in-use state (D020).
+	// passive determinant of the uncertain Possibly-in-use state (D018).
 	// Refreshed from the /proc scan every monitor cycle.
 	holder string
-
-	// driver and card are the capture endpoint's QUERYCAP strings, read
-	// once at appearance via device.ChipInfoProvider. Inputs to the
-	// verified-compatibility probe policy (D020), never identity. Both
-	// empty when the backend cannot surface QUERYCAP.
-	driver string
-	card   string
-
-	// txns counts in-flight capture transactions (profile applies, format
-	// applies) — probes skip these devices.
-	txns int
-
-	// gone is set when the probe saw the node vanish (ENOENT/ENODEV);
-	// Disconnected until the scanner corroborates or the node returns.
-	gone bool
 }
 
 // New builds the App, loading preferences (falling back to defaults with a
@@ -308,17 +261,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 	a.mu.Lock()
 
 	if e, ok := a.devices[key]; ok && e.sess != nil {
-		// Already up: the scanner re-corroborated a present device, so
-		// probe-only vanish evidence ends here (D018 — Disconnected until
-		// the scanner corroborates).
-		corroborated := e.gone
-		e.gone = false
-
 		a.mu.Unlock()
-
-		if corroborated {
-			a.publishDevices(false)
-		}
 
 		return true // already up
 	}
@@ -340,17 +283,6 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 	}
 
 	e := &devEntry{identity: identity, sess: device.NewSession(h, a.log), connected: true}
-
-	// QUERYCAP driver/card for the verified-compatibility probe policy
-	// (D020). Non-mutating and safe on a busy node; failure (or a backend
-	// without the capability) leaves both empty, i.e. never auto-probed.
-	if ci, ok := h.(device.ChipInfoProvider); ok {
-		if drv, card, err := ci.ChipInfo(context.Background()); err != nil {
-			a.log.Debug("chip info unavailable", "device", key, "err", err)
-		} else {
-			e.driver, e.card = drv, card
-		}
-	}
 
 	a.mu.Lock()
 	a.devices[key] = e
@@ -478,33 +410,21 @@ func deviceViewOf(e *devEntry, streaming map[string]bool) DeviceView {
 	}
 }
 
-// activityKeys snapshots one key set from the activity source (nil-safe).
-// Both callers MUST be invoked BEFORE taking a.mu (see Devices) — never
-// nest the activity source's mutex inside the app's.
-func (a *App) activityKeys(fetch func(StreamActivity) []string) map[string]bool {
+// streamingSet snapshots which device keys V4Lens itself currently streams
+// (the Previewing claim; nil-safe). It MUST be called BEFORE taking a.mu
+// (see Devices) — never nest the activity source's mutex inside the app's.
+func (a *App) streamingSet() map[string]bool {
 	set := map[string]bool{}
 
 	if a.opts.Activity == nil {
 		return set
 	}
 
-	for _, k := range fetch(a.opts.Activity) {
+	for _, k := range a.opts.Activity.StreamingKeys() {
 		set[k] = true
 	}
 
 	return set
-}
-
-// streamingSet snapshots which device keys V4Lens itself currently streams
-// (the Previewing claim).
-func (a *App) streamingSet() map[string]bool {
-	return a.activityKeys(StreamActivity.StreamingKeys)
-}
-
-// heldSet snapshots which device keys V4Lens's pipelines still hold the
-// capture lane for (probe suppression).
-func (a *App) heldSet() map[string]bool {
-	return a.activityKeys(StreamActivity.HeldKeys)
 }
 
 // sortViews orders device views deterministically by stable device key, so
@@ -531,7 +451,6 @@ func (a *App) noteBusy(key string) {
 
 	changed := !e.busy
 	e.busy = true
-	e.gone = false
 
 	if changed {
 		e.holder = "" // the monitor re-resolves the holder name
@@ -546,12 +465,13 @@ func (a *App) noteBusy(key string) {
 	}
 }
 
-// noteFree records that an operation succeeded against the capture lane
-// (an applied S_FMT proves no external streamer was active) and clears
-// stale busy/gone evidence. The holder scan result is NOT cleared: a free
-// lane does not disprove that a process still holds the node open, which
-// keeps the uncertain Possibly-in-use state until the next monitor cycle
-// re-derives it (D020).
+// noteFree records that one of our own operations succeeded against the
+// capture lane (an applied S_FMT or an opened stream proves no external
+// streamer was active) and clears stale busy evidence. This is the only way
+// sticky Busy ends short of the device reappearing. The holder scan result
+// is NOT cleared: a free lane does not disprove that a process still holds
+// the node open, which keeps the uncertain Possibly-in-use state until the
+// next monitor cycle re-derives it (D018).
 func (a *App) noteFree(key string) {
 	a.mu.Lock()
 	e := a.devices[key]
@@ -563,41 +483,14 @@ func (a *App) noteFree(key string) {
 	}
 
 	e.busy = false
-	e.gone = false
 	a.mu.Unlock()
 
 	a.publishDevices(false)
 }
 
-// txnBegin marks a capture transaction in flight on one device (probes are
-// suppressed for its duration).
-func (a *App) txnBegin(key string) {
-	a.mu.Lock()
-
-	if e := a.devices[key]; e != nil {
-		e.txns++
-	}
-
-	a.mu.Unlock()
-}
-
-// txnEnd closes a capture transaction and nudges the monitor so the fresh
-// state is probed promptly.
-func (a *App) txnEnd(key string) {
-	a.mu.Lock()
-
-	if e := a.devices[key]; e != nil && e.txns > 0 {
-		e.txns--
-	}
-
-	a.mu.Unlock()
-
-	a.NudgeStatusMonitor()
-}
-
-// NudgeStatusMonitor requests an immediate status re-resolution (preview
-// lifecycle changes, finished transactions). Non-blocking; safe before
-// Start and after Stop.
+// NudgeStatusMonitor requests an immediate status re-resolution (a stopped
+// preview, fresh busy evidence). Non-blocking; safe before Start and after
+// Stop.
 func (a *App) NudgeStatusMonitor() {
 	select {
 	case a.nudge <- struct{}{}:
@@ -688,11 +581,8 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 		return profile.ApplyResult{}, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
 	}
 
-	a.txnBegin(key)
-
 	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
 
-	a.txnEnd(key)
 	a.noteCaptureOutcome(key, res.Capture)
 
 	a.bus.Publish(ApplyFinished{Key: key, Result: res})
@@ -728,11 +618,8 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
-	a.txnBegin(key)
-
 	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
 
-	a.txnEnd(key)
 	a.noteCaptureOutcome(key, res.Capture)
 
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
@@ -888,8 +775,6 @@ func (a *App) SetDefaultProfile(key, name string) error {
 
 // UpdatePrefs replaces the preferences and persists them.
 func (a *App) UpdatePrefs(prefs config.Prefs) error {
-	prefs = prefs.Sanitized()
-
 	a.mu.Lock()
 	a.prefs = prefs
 	a.mu.Unlock()
@@ -899,11 +784,6 @@ func (a *App) UpdatePrefs(prefs config.Prefs) error {
 	}
 
 	a.bus.Publish(PrefsChanged{Prefs: prefs})
-
-	// The monitor rebuilds its timer only when a cycle fires; nudge so a
-	// changed probe interval (e.g. 300 s → 1 s) applies without waiting out
-	// the old period.
-	a.NudgeStatusMonitor()
 
 	return nil
 }

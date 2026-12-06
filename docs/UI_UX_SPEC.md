@@ -25,8 +25,8 @@ The device status indicator uses the truthful vocabulary of PRODUCT_SPEC §3:
 
 - green `Available` — present and controllable;
 - primary-blue `Previewing` — V4Lens itself owns an active preview;
-- amber `Busy`, optionally `Busy · held open by <process> (best-effort)` — an operation result or the active usage probe saw evidence of a holder; the suffix lists the processes with the device open — a best-effort diagnostic that does not attribute the active stream (an open fd is not proof of streaming);
-- yellow `Possibly in use`, optionally `Possibly in use · held open by <process> (best-effort)` — one or more external processes hold the device node open; explicitly uncertain passive evidence, never a confirmed conflict (D020). Its color is distinct from Busy's amber so the two evidence levels never read the same;
+- amber `Busy`, optionally `Busy · held open by <process> (best-effort)` — one of V4Lens's own operations got a busy result; the suffix lists the processes with the device open — a best-effort diagnostic that does not attribute the active stream (an open fd is not proof of streaming);
+- yellow `Possibly in use`, optionally `Possibly in use · held open by <process> (best-effort)` — one or more external processes hold the device node open; explicitly uncertain passive evidence, never a confirmed conflict (D018). Its color is distinct from Busy's amber so the two evidence levels never read the same;
 - neutral `Disconnected`.
 
 Below it:
@@ -216,7 +216,7 @@ Each device has its own profile submenu. Selecting a profile applies it immediat
 
 `Start with system` and `Apply profile on start` are the same settings shown in Preferences, not duplicate state.
 
-The tray icon reflects the aggregate device state (D018, D019, D020): amber while any device's effective status is Busy (confirmed), else yellow while any is Possibly-in-use (explicitly uncertain), else blue while any is Previewing, else green while any device's effective status is Available; a device whose resolved status is Disconnected — even one the scanner still lists as connected — never turns the tray green. With no usable device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
+The tray icon reflects the aggregate device state (D018): amber while any device's effective status is Busy (confirmed), else yellow while any is Possibly-in-use (explicitly uncertain), else blue while any is Previewing, else green while any device's effective status is Available; a device whose resolved status is Disconnected never turns the tray green. With no usable device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
 
 ## 10. Preferences window
 
@@ -227,7 +227,6 @@ Separate small window. MVP settings:
 - Notify on meaningful partial/default-profile apply failures
 - Log level: debug / info / warn / error
 - Log to file
-- Device status: auto-probe of verified-compatible devices (default on; user-accessible opt-out — DECISION_LOG D020), active probe of all devices (opt-in, off by default — DECISION_LOG D019), and the probe interval: 1 s / 2 s (default) / 5 s / 10 s / 30 s
 
 Avoid turning Preferences into a second camera-control UI.
 

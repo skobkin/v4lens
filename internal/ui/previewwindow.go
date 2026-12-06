@@ -32,7 +32,7 @@ type PreviewWindow struct {
 
 	// onStopped, when set, runs on the teardown goroutine after the
 	// pipeline has been stopped: the app layer re-resolves device status
-	// immediately instead of waiting a full probe interval.
+	// immediately instead of waiting for the next monitor cycle.
 	onStopped func()
 
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.

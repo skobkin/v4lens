@@ -98,15 +98,6 @@ func run() error {
 		return application.OpenStream(ctx, key, cfg)
 	}, logger)
 
-	// Per-device lane gates serialize the usage probe (automatic on the
-	// verified-compatible list, opt-in for all devices — D019/D020)
-	// against V4Lens's own mutating capture-lane sequences of the SAME
-	// device: the device handle routes stream setup and detached capture
-	// transactions through the gate of its stable key, the status monitor
-	// probes under the same gate — and different devices never block one
-	// another.
-	lane := app.NewGateSet()
-
 	application, err = app.New(app.Options{
 		Config:      config.NewStore(dirs.AppConfigFile()),
 		Profiles:    profile.NewStore(dirs.ProfilesRoot(), logger),
@@ -115,22 +106,11 @@ func run() error {
 		OpenBackend: func(identity domain.DeviceIdentity) (device.Handle, error) {
 			ep := identity.CaptureEndpoint()
 
-			h, err := v4l.NewHandle(ep.Node)
-			if err != nil {
-				return nil, err
-			}
-
-			return app.GateHandle(h, lane.For(identity.Key)), nil
+			return v4l.NewHandle(ep.Node)
 		},
-		Roots:     device.DefaultRoots(v4l.ClassifyNode),
-		ProbeBusy: v4l.ProbeBusy,
-		// Automatic probing only on the explicitly verified combos
-		// (currently AVerMedia PW513/uvcvideo, D013/D014); unverified
-		// hardware is never probed automatically (D020).
-		AutoProbeCompatible: v4l.ProbeAutoCompatible,
-		Lane:                lane,
-		Holders:             func(node string) []string { return device.HolderNames("/proc", node) },
-		Activity:            previews,
+		Roots:    device.DefaultRoots(v4l.ClassifyNode),
+		Holders:  func(node string) []string { return device.HolderNames("/proc", node) },
+		Activity: previews,
 	})
 	if err != nil {
 		logger.Error("app bootstrap failed", "err", err)

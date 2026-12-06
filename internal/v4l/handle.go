@@ -58,19 +58,6 @@ func (h *Handle) DeviceCaps(_ context.Context) (domain.CaptureCaps, error) {
 	return domain.CaptureCaps{SinglePlanar: single, MPlane: mplane}, nil
 }
 
-// ChipInfo reports the node's kernel driver and QUERYCAP card name
-// (device.ChipInfoProvider). QUERYCAP is non-mutating and safe on a busy
-// node. The values feed the automatic-probe compatibility policy (D020),
-// never device identity.
-func (h *Handle) ChipInfo(_ context.Context) (string, string, error) {
-	caps, err := QueryCap(h.fd())
-	if err != nil {
-		return "", "", wrapBusy(fmt.Errorf("QUERYCAP: %w", err))
-	}
-
-	return caps.Driver, caps.Card, nil
-}
-
 // EnumerateControls builds the full control tree and refreshes the
 // descriptor cache used by Read/WriteControl.
 func (h *Handle) EnumerateControls(_ context.Context) ([]domain.ControlDescriptor, error) {

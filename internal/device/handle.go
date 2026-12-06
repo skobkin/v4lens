@@ -79,16 +79,6 @@ type CaptureConfigurer interface {
 	ConfigureDetached(ctx context.Context, cfg domain.CaptureConfig) (domain.CaptureConfig, error)
 }
 
-// ChipInfoProvider optionally reports the node's kernel driver name and
-// QUERYCAP card string. Both are diagnostics and probe-policy inputs (the
-// verified-compatibility check for automatic usage probing, D020) — never
-// identity: nodes are never identified by driver/card alone. Backends that
-// cannot surface QUERYCAP simply do not implement the interface; the app
-// treats missing info as "not verified", i.e. never auto-probed.
-type ChipInfoProvider interface {
-	ChipInfo(ctx context.Context) (driver, card string, err error)
-}
-
 // NodeClass is the discovery-time classification of one node.
 type NodeClass struct {
 	Card         string // QUERYCAP card, display-name candidate

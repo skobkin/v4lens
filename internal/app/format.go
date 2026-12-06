@@ -50,11 +50,8 @@ func (a *App) ApplyFormat(key string, cfg domain.CaptureConfig) (domain.CaptureC
 
 	defer mut.Cancel()
 
-	a.txnBegin(key)
-
 	effective, out := profile.ApplyCapture(ctx, mut, key, cfg, a.opts.StreamOwner)
 
-	a.txnEnd(key)
 	a.noteCaptureOutcome(key, out)
 
 	mut.Finish(nil)

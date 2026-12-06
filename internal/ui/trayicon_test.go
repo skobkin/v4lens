@@ -19,7 +19,7 @@ func trayDevice(status domain.DeviceStatus, connected bool) app.DeviceView {
 // their EFFECTIVE status — any busy wins, then any previewing, then any
 // available; a device whose resolved status is Disconnected never
 // contributes green, even while the scanner still lists it as connected;
-// no usable device keeps the neutral themed mark (D018, D019).
+// no usable device keeps the neutral themed mark (D018).
 func TestTrayIconAggregate(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -30,16 +30,16 @@ func TestTrayIconAggregate(t *testing.T) {
 		{"no devices", nil, "", true},
 		{"disconnected only", []app.DeviceView{trayDevice(domain.StatusDisconnected, false)}, "", true},
 		// Disconnected is judged from the effective status, not from
-		// Connected: a probe-gone device that the scanner has not
-		// corroborated yet must not turn the tray green (D019).
-		{"probe-gone but still connected", []app.DeviceView{trayDevice(domain.StatusDisconnected, true)}, "", true},
+		// Connected: a Disconnected status must not turn the tray green
+		// even when the Connected flag is still set.
+		{"disconnected status but Connected flag set", []app.DeviceView{trayDevice(domain.StatusDisconnected, true)}, "", true},
 		{"available", []app.DeviceView{trayDevice(domain.StatusAvailable, true)}, "camera-available.svg", false},
-		{"probe-gone beside available", []app.DeviceView{
+		{"disconnected status beside available", []app.DeviceView{
 			trayDevice(domain.StatusDisconnected, true),
 			trayDevice(domain.StatusAvailable, true),
 		}, "camera-available.svg", false},
 		{"previewing", []app.DeviceView{trayDevice(domain.StatusPreviewing, true)}, "camera-previewing.svg", false},
-		// The explicitly uncertain Possibly-in-use state (D020) has its own
+		// The explicitly uncertain Possibly-in-use state (D018) has its own
 		// mark and ranks below confirmed Busy but above our own Previewing.
 		{"possibly in use", []app.DeviceView{trayDevice(domain.StatusPossibleUse, true)}, "camera-possible.svg", false},
 		{"busy wins over possibly in use", []app.DeviceView{

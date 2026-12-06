@@ -30,7 +30,7 @@ var CameraIcon = load("camera.svg")
 // marks (green/amber/blue/yellow). Static fills on purpose: a themed
 // resource would re-tint the state color away; the hues match the UI
 // theme's own success/warning/primary and the Possibly-in-use color
-// (ColorNamePossibleUse, D020).
+// (ColorNamePossibleUse, D018).
 var (
 	CameraIconAvailable  = load("camera-available.svg")
 	CameraIconBusy       = load("camera-busy.svg")
