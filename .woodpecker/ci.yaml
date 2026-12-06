@@ -42,14 +42,16 @@ steps:
       - export GOPATH="$CACHE_ROOT/gopath"
       - export GOLANGCI_LINT_CACHE="$CACHE_ROOT/golangci"
       - mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH/bin" "$GOLANGCI_LINT_CACHE"
-      # wayland-dev + libxkbcommon-dev: go-gl/glfw includes wl_platform.h
-      # unconditionally, which needs the Wayland and xkbcommon headers.
-      - apk add --no-cache git build-base pkgconf linux-headers mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev wayland-dev libxkbcommon-dev
+      # cgo stays on (go4vl wraps the V4L2 kernel headers), but Fyne's `ci`
+      # tag swaps the GLFW/OpenGL driver for its software one, so only a C
+      # toolchain and linux-headers are needed, not GL/X11/Wayland. The real
+      # windowing build (no tag) is still compiled by the `build` step.
+      - apk add --no-cache git build-base linux-headers
       - export PATH="$GOPATH/bin:$PATH"
       # Pinned to the version used locally: v2.13.x bundles an x/tools
       # importer that cannot read Go 1.27 export data (v5 > max v4).
       - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
-      - golangci-lint run ./...
+      - golangci-lint run --build-tags ci ./...
 
   vet:
     image: golang:1.27-alpine
@@ -60,10 +62,12 @@ steps:
       - export GOCACHE="$CACHE_ROOT/gobuild"
       - export GOPATH="$CACHE_ROOT/gopath"
       - mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH/bin"
-      # wayland-dev + libxkbcommon-dev: go-gl/glfw includes wl_platform.h
-      # unconditionally, which needs the Wayland and xkbcommon headers.
-      - apk add --no-cache git build-base pkgconf linux-headers mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev wayland-dev libxkbcommon-dev
-      - go vet ./...
+      # cgo stays on (go4vl wraps the V4L2 kernel headers), but Fyne's `ci`
+      # tag swaps the GLFW/OpenGL driver for its software one, so only a C
+      # toolchain and linux-headers are needed, not GL/X11/Wayland. The real
+      # windowing build (no tag) is still compiled by the `build` step.
+      - apk add --no-cache git build-base linux-headers
+      - go vet -tags ci ./...
 
   test:
     image: golang:1.27-alpine
@@ -74,11 +78,13 @@ steps:
       - export GOCACHE="$CACHE_ROOT/gobuild"
       - export GOPATH="$CACHE_ROOT/gopath"
       - mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH/bin"
-      # wayland-dev + libxkbcommon-dev: go-gl/glfw includes wl_platform.h
-      # unconditionally, which needs the Wayland and xkbcommon headers.
-      - apk add --no-cache git build-base pkgconf linux-headers mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev wayland-dev libxkbcommon-dev
+      # cgo stays on (go4vl wraps the V4L2 kernel headers), but Fyne's `ci`
+      # tag swaps the GLFW/OpenGL driver for its software one, so only a C
+      # toolchain and linux-headers are needed, not GL/X11/Wayland. The real
+      # windowing build (no tag) is still compiled by the `build` step.
+      - apk add --no-cache git build-base linux-headers
       # Integration tests stay behind the `integration` build tag; baseline CI needs no camera.
-      - go test ./...
+      - go test -tags ci ./...
 
   build:
     image: golang:1.27-alpine
