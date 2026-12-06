@@ -156,6 +156,12 @@ func (w *PreviewWindow) restartFor(key string) {
 	go func() {
 		if old != nil {
 			w.mgr.StopKey(oldKey)
+
+			// The old device no longer streams: let the status monitor
+			// drop its Previewing state now, not on its next cycle.
+			if w.onStopped != nil {
+				w.onStopped()
+			}
 		}
 
 		w.start(key)

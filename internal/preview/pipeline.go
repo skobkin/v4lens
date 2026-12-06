@@ -359,8 +359,14 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 			// window of the last publication would be superseded before
 			// any tick could show it. Drop it here: prompt driver-buffer
 			// drain with neither decode work nor an immutable copy that is
-			// destined for the garbage collector unread.
-			if !lastSnap.IsZero() && p.snapshotEvery > 0 && time.Since(lastSnap) < p.snapshotEvery {
+			// destined for the garbage collector unread. The window is
+			// measured arrival-to-arrival (not from the end of the previous
+			// decode) and keeps a quarter of slack, so a camera running at
+			// the render rate (30 fps vs the 33 ms ceiling) is not halved by
+			// decode time or arrival jitter.
+			arrived := time.Now()
+
+			if !lastSnap.IsZero() && p.snapshotEvery > 0 && arrived.Sub(lastSnap) < p.snapshotEvery*3/4 {
 				continue
 			}
 
@@ -370,7 +376,7 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 			}
 
 			seq++
-			lastSnap = time.Now()
+			lastSnap = arrived
 
 			p.latest.Store(&pubFrame{img: img, seq: seq, layout: f.Layout})
 		}

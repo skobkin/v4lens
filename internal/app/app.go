@@ -87,6 +87,11 @@ type App struct {
 	// published is when a DevicesChanged last went out on the bus; the
 	// monitor heartbeat uses it to heal a dropped publication.
 	published time.Time
+	// pubMu serializes publishDevices end to end (derive + record + bus
+	// publish) so two concurrent publishers cannot deliver an older view
+	// set after a newer one. Lock order: pubMu, then the activity source,
+	// then mu.
+	pubMu sync.Mutex
 
 	mu      sync.Mutex
 	devices map[string]*devEntry
@@ -326,6 +331,9 @@ func (a *App) deviceDisappeared(key string) {
 // that completes between two monitor cycles is still published by the
 // cycle that first observes it.
 func (a *App) publishDevices(force bool) {
+	a.pubMu.Lock()
+	defer a.pubMu.Unlock()
+
 	// Lock order: the streaming set must be fetched BEFORE a.mu — never
 	// nest the activity source's mutex inside the app's.
 	streaming := a.streamingSet()
