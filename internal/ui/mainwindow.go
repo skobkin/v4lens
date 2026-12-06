@@ -264,8 +264,10 @@ func (m *MainWindow) onClose() {
 		m.preview.StopAll()
 	}
 
+	// The streams are gone, so the Preview window has nothing left to show:
+	// close it too (onClosed drops the reference).
 	if m.previewWin != nil {
-		m.previewWin.shutdown()
+		m.previewWin.closeWindow()
 	}
 
 	m.win.Hide()

@@ -110,7 +110,7 @@ func NewPreviewWindow(fa fyne.App, mgr *preview.Manager,
 	w.win = fa.NewWindow("V4Lens — Preview")
 	w.win.SetContent(container.NewBorder(nil, statusBar, nil, nil, container.NewStack(w.image, w.overlay)))
 	w.win.Resize(fyne.NewSize(800, 560))
-	w.win.SetCloseIntercept(w.closeRequested)
+	w.win.SetCloseIntercept(w.closeWindow)
 
 	return w
 }
@@ -308,10 +308,11 @@ func (w *PreviewWindow) setImage(img image.Image) {
 	w.image.Refresh()
 }
 
-// closeRequested is the window close intercept: stop the event consumer
-// and tear the pipeline down asynchronously (the UI never waits on device
-// teardown), then let the owner forget this window.
-func (w *PreviewWindow) closeRequested() {
+// closeWindow is the window close intercept and the owner's way to close
+// the window: stop the event consumer and tear the pipeline down
+// asynchronously (the UI never waits on device teardown), then let the owner
+// forget this window.
+func (w *PreviewWindow) closeWindow() {
 	w.shutdown()
 	w.win.Close()
 

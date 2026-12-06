@@ -45,11 +45,44 @@ func TestPreviewReopensAfterWindowClose(t *testing.T) {
 	}
 
 	// The close button runs the window's close intercept.
-	first.closeRequested()
+	first.closeWindow()
 
 	m.previewDevice(fixtureKey)
 
 	if m.previewWin == nil || m.previewWin == first {
 		t.Fatal("Preview after closing the window must open a new window, not reuse the closed one")
+	}
+}
+
+// Closing the main window stops every preview stream, so the Preview window
+// must close with it instead of lingering on screen with a dead stream; the
+// next Preview click then opens a fresh window.
+func TestMainWindowCloseClosesPreviewWindow(t *testing.T) {
+	f := newPreviewFixture(t)
+	m := f.window
+
+	m.previewDevice(fixtureKey)
+
+	first := m.previewWin
+	if first == nil {
+		t.Fatal("previewDevice did not create a preview window")
+	}
+
+	m.onClose()
+
+	if m.previewWin != nil {
+		t.Fatal("main window close must drop the preview window reference")
+	}
+
+	select {
+	case <-first.done:
+	default:
+		t.Fatal("main window close must shut the preview window down")
+	}
+
+	m.previewDevice(fixtureKey)
+
+	if m.previewWin == nil || m.previewWin == first {
+		t.Fatal("Preview after the main window was closed must open a new window")
 	}
 }
