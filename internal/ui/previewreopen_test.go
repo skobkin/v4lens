@@ -86,3 +86,27 @@ func TestMainWindowCloseClosesPreviewWindow(t *testing.T) {
 		t.Fatal("Preview after the main window was closed must open a new window")
 	}
 }
+
+// Closing the window detaches its pipeline from the manager before the
+// close handler returns, so an immediate reopen can never be handed the
+// pipeline that is still being torn down.
+func TestPreviewCloseDetachesPipelineSynchronously(t *testing.T) {
+	f := newPreviewFixture(t)
+	m := f.window
+
+	m.previewDevice(fixtureKey)
+
+	pw := m.previewWin
+	if pw == nil {
+		t.Fatal("previewDevice did not create a preview window")
+	}
+
+	// Stand-in for the pipeline the window's start goroutine would create.
+	m.preview.PipelineFor(fixtureKey)
+
+	pw.closeWindow()
+
+	if m.preview.Lookup(fixtureKey) != nil {
+		t.Fatal("closing the window must detach its pipeline synchronously")
+	}
+}

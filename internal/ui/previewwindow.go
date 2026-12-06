@@ -171,6 +171,11 @@ func (w *PreviewWindow) start(key string) {
 		return
 	}
 
+	// A previous window for this device may still be releasing the stream
+	// (closed moments ago); opening it now would report our own leftover
+	// stream as "Device busy".
+	w.mgr.WaitStopped(key)
+
 	p := w.mgr.PipelineFor(key)
 
 	if err := p.Start(context.Background(), cfg); err != nil {
@@ -326,12 +331,10 @@ func (w *PreviewWindow) shutdown() {
 	w.stopped.Do(func() {
 		close(w.done)
 
-		key := w.key
-
-		go func() {
-			w.mgr.StopKey(key)
-			w.log.Debug("preview stopped", "device", key)
-		}()
+		// Detaches the pipeline now and releases the device in the
+		// background; a window opened right after this one waits for the
+		// release in start.
+		w.mgr.StopKeyAsync(w.key)
 	})
 }
 
