@@ -188,7 +188,7 @@ func TestOpBusyHolderGetsPublished(t *testing.T) {
 // vanished holder alone never do (inability to prove
 // usage is not proof of idleness). A successful own operation proves the
 // lane free, but a process that still holds the node open keeps the
-// uncertain Possibly-in-use state (D018).
+// uncertain Possibly-in-use state (D019).
 func TestStickyBusyEndsOnlyByOwnOperation(t *testing.T) {
 	h := newHarness(t, nil)
 
@@ -272,7 +272,7 @@ func TestPreviewTransitionPublishes(t *testing.T) {
 }
 
 // TestPossiblyInUsePassiveDetection: the passive /proc holder evidence is
-// the usage indication for external applications (D018) — no failed
+// the usage indication for external applications (D019) — no failed
 // operation needed: an external process holding the node open shows the
 // explicitly uncertain Possibly-in-use state, which clears again when the
 // holder closes the node. It never claims confirmed Busy.

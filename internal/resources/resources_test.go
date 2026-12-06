@@ -45,7 +45,7 @@ func TestEmbeddedIconsResolve(t *testing.T) {
 
 // The state-colored tray marks must carry EXPLICIT fills: a fill-less copy
 // would be silently recolored by themed rendering and the state color
-// would disappear (D016/D018 rationale).
+// would disappear (D016/D019 rationale).
 func TestStateIconsHaveExplicitFills(t *testing.T) {
 	cases := []struct {
 		r     fyne.Resource

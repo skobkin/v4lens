@@ -12,7 +12,7 @@ import (
 // streaming must be fetched BEFORE locking (see App.Devices). Order:
 // Disconnected (absent), Previewing (V4Lens's own stream), Busy (sticky
 // EBUSY evidence from V4Lens's own operations), Possibly-in-use (passive,
-// explicitly uncertain: an external process holds the node open — D018),
+// explicitly uncertain: an external process holds the node open — D019),
 // Available otherwise — the control handle opened successfully at
 // appearance, so Available is evidenced.
 func statusOfLocked(e *devEntry, streaming map[string]bool) domain.DeviceStatus {
@@ -132,7 +132,7 @@ func (a *App) resolveStatuses() {
 // resolveHolders refreshes the passive holder evidence of every connected
 // device each cycle: the names are the diagnostic display detail while
 // Busy and the sole input of the explicitly uncertain Possibly-in-use
-// state (D018 — an open fd neither proves nor disproves streaming).
+// state (D019 — an open fd neither proves nor disproves streaming).
 // Rescanning (instead of filling only empty names) keeps the detail
 // current when the holding process changes while the device stays
 // continuously busy, and an unresolvable holder (scan returns nothing)

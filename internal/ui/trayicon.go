@@ -17,12 +17,12 @@ var trayIconNeutral = theme.NewThemedResource(resources.CameraIcon)
 // Tray icon state colors: the aggregate device usage is visible without
 // opening anything. The state icons are static SVGs with explicit fills
 // (a themed resource would re-tint the state color away); the neutral mark
-// stays themed and re-tints on color-scheme changes (D016, D018).
+// stays themed and re-tints on color-scheme changes (D016, D019).
 //
 // Aggregation derives ONLY from each device's effective Status — never
 // from Connected alone: a device whose resolved status is Disconnected
 // must not turn the tray green. The evidence levels rank: confirmed Busy
-// wins over the explicitly uncertain Possibly-in-use (D018), which
+// wins over the explicitly uncertain Possibly-in-use (D019), which
 // outranks V4Lens's own Previewing (external usage is the
 // thing the user cannot see; their own preview is user-initiated).
 //

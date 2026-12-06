@@ -19,7 +19,7 @@ func trayDevice(status domain.DeviceStatus, connected bool) app.DeviceView {
 // their EFFECTIVE status — any busy wins, then any previewing, then any
 // available; a device whose resolved status is Disconnected never
 // contributes green, even while the scanner still lists it as connected;
-// no usable device keeps the neutral themed mark (D018).
+// no usable device keeps the neutral themed mark (D019).
 func TestTrayIconAggregate(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -39,7 +39,7 @@ func TestTrayIconAggregate(t *testing.T) {
 			trayDevice(domain.StatusAvailable, true),
 		}, "camera-available.svg", false},
 		{"previewing", []app.DeviceView{trayDevice(domain.StatusPreviewing, true)}, "camera-previewing.svg", false},
-		// The explicitly uncertain Possibly-in-use state (D018) has its own
+		// The explicitly uncertain Possibly-in-use state (D019) has its own
 		// mark and ranks below confirmed Busy but above our own Previewing.
 		{"possibly in use", []app.DeviceView{trayDevice(domain.StatusPossibleUse, true)}, "camera-possible.svg", false},
 		{"busy wins over possibly in use", []app.DeviceView{

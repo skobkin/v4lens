@@ -53,7 +53,7 @@ Use only truthful states. MVP may expose states such as:
 - `Available` — device is present and accessible enough for discovery/control operations;
 - `Previewing` — V4Lens itself owns an active preview stream;
 - `Busy` / `Conflict detected` — a concrete attempted operation returned a busy/conflict condition;
-- `Possibly in use` — external processes hold the device node open (best-effort `/proc` scan); explicitly uncertain passive evidence that must never be presented as a confirmed conflict (D018);
+- `Possibly in use` — external processes hold the device node open (best-effort `/proc` scan); explicitly uncertain passive evidence that must never be presented as a confirmed conflict (D019);
 - `Disconnected` — the selected persistent device is currently absent.
 
 Do not claim `Idle` merely because V4Lens cannot detect another process. PipeWire-only visibility cannot prove that a V4L2 device is unused by direct-access clients.

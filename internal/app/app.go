@@ -57,7 +57,7 @@ type Options struct {
 	// Holders resolves the best-effort names of the external processes
 	// that hold a capture node open (production: the /proc scan,
 	// device.HolderNames). It is the sole input of the uncertain
-	// Possibly-in-use state and the display detail of Busy (D018). Nil
+	// Possibly-in-use state and the display detail of Busy (D019). Nil
 	// disables the passive holder evidence.
 	Holders func(node string) []string
 
@@ -111,7 +111,7 @@ type devEntry struct {
 	busy bool
 
 	// holder is the best-effort holder process detail while busy and the
-	// passive determinant of the uncertain Possibly-in-use state (D018).
+	// passive determinant of the uncertain Possibly-in-use state (D019).
 	// Refreshed from the /proc scan every monitor cycle.
 	holder string
 }
@@ -479,7 +479,7 @@ func (a *App) noteBusy(key string) {
 // sticky Busy ends short of the device reappearing. The holder scan result
 // is NOT cleared: a free lane does not disprove that a process still holds
 // the node open, which keeps the uncertain Possibly-in-use state until the
-// next monitor cycle re-derives it (D018).
+// next monitor cycle re-derives it (D019).
 func (a *App) noteFree(key string) {
 	a.mu.Lock()
 	e := a.devices[key]

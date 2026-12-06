@@ -171,7 +171,7 @@ func matchingProfile(name string) *profile.Profile {
 
 // TestStatusDotStates: the context-bar dot + text render the truthful
 // status vocabulary — Available / Previewing / Busy [· holder] /
-// Possibly-in-use [· holder] / Disconnected (D018). Confirmed Busy
+// Possibly-in-use [· holder] / Disconnected (D019). Confirmed Busy
 // (warning amber) and the explicitly uncertain Possibly-in-use (yellow)
 // must never share a color.
 func TestStatusDotStates(t *testing.T) {

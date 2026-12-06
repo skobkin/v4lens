@@ -30,16 +30,27 @@ type PreviewWindow struct {
 	active func(ctx context.Context, key string) (domain.CaptureConfig, error)
 	log    *slog.Logger
 
-	// onStopped, when set, runs on the teardown goroutine after the
-	// pipeline has been stopped: the app layer re-resolves device status
-	// immediately instead of waiting for the next monitor cycle.
+	// onStopped, when set, runs once a pipeline of this window has been
+	// detached from the manager (closing, or switching to another device):
+	// the app layer re-resolves device status immediately instead of
+	// waiting for the next monitor cycle. It must not block.
 	onStopped func()
 
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.
 	Dispatch func(fn func())
 
-	win     fyne.Window
-	key     string
+	// onClosed is called on the UI goroutine after the user closed the
+	// window, so the owner can drop its reference to the dead window.
+	onClosed func()
+
+	win fyne.Window
+	key string
+
+	// mu makes "window closed" and "pipeline registered" atomic with respect
+	// to each other: it guards pipe and the close of done. Without it a
+	// window closed while start is still resolving the capture config would
+	// find no pipeline to stop, and start would then create one nobody owns.
+	mu      sync.Mutex
 	pipe    *preview.Pipeline
 	done    chan struct{}
 	stopped sync.Once
@@ -111,7 +122,7 @@ func NewPreviewWindow(fa fyne.App, mgr *preview.Manager,
 	w.win = fa.NewWindow("V4Lens — Preview")
 	w.win.SetContent(container.NewBorder(nil, statusBar, nil, nil, container.NewStack(w.image, w.overlay)))
 	w.win.Resize(fyne.NewSize(800, 560))
-	w.win.SetCloseIntercept(w.closeRequested)
+	w.win.SetCloseIntercept(w.closeWindow)
 
 	return w
 }
@@ -125,13 +136,15 @@ func shadeColor() color.NRGBA {
 // configuration. Device I/O runs off the UI goroutine; events flow back
 // through fyne.Do.
 func (w *PreviewWindow) Show(key string) {
-	if w.key == key && w.pipe != nil {
+	hasPipe := w.currentPipe() != nil
+
+	if w.key == key && hasPipe {
 		w.win.RequestFocus()
 
 		return
 	}
 
-	if w.pipe != nil {
+	if hasPipe {
 		w.restartFor(key)
 
 		return
@@ -146,7 +159,7 @@ func (w *PreviewWindow) Show(key string) {
 // restartFor switches the window to another device: stop the old pipeline
 // asynchronously, then start the new one.
 func (w *PreviewWindow) restartFor(key string) {
-	old := w.pipe
+	old := w.currentPipe()
 	oldKey := w.key
 
 	w.key = key
@@ -178,17 +191,54 @@ func (w *PreviewWindow) start(key string) {
 		return
 	}
 
-	p := w.mgr.PipelineFor(key)
+	// A previous window for this device may still be releasing the stream
+	// (closed moments ago); opening it now would report our own leftover
+	// stream as "Device busy".
+	w.mgr.WaitStopped(key)
 
-	if err := p.Start(context.Background(), cfg); err != nil {
+	p, err := w.startPipeline(key, cfg)
+	if err != nil {
 		w.dispatch(func() { w.setFailure(err) })
 
 		return
 	}
 
+	if p != nil {
+		go w.consume(p)
+	}
+}
+
+// startPipeline registers and starts the pipeline for key unless the window
+// was closed in the meantime, in which case it returns (nil, nil) and no
+// device I/O is started. Pipeline.Start only launches the stream lane, so
+// holding mu across it is cheap.
+func (w *PreviewWindow) startPipeline(key string, cfg domain.CaptureConfig) (*preview.Pipeline, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	select {
+	case <-w.done:
+		return nil, nil
+	default:
+	}
+
+	p := w.mgr.PipelineFor(key)
+
+	if err := p.Start(context.Background(), cfg); err != nil {
+		return nil, err
+	}
+
 	w.pipe = p
 
-	go w.consume(p)
+	return p, nil
+}
+
+// currentPipe returns the running pipeline, or nil before start finished.
+func (w *PreviewWindow) currentPipe() *preview.Pipeline {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.pipe
 }
 
 // setFailure renders a startup error in the state bar.
@@ -315,29 +365,36 @@ func (w *PreviewWindow) setImage(img image.Image) {
 	w.image.Refresh()
 }
 
-// closeRequested is the window close intercept: stop the event consumer
-// and tear the pipeline down asynchronously (the UI never waits on device
-// teardown).
-func (w *PreviewWindow) closeRequested() {
+// closeWindow is the window close intercept and the owner's way to close
+// the window: stop the event consumer and tear the pipeline down
+// asynchronously (the UI never waits on device teardown), then let the owner
+// forget this window.
+func (w *PreviewWindow) closeWindow() {
 	w.shutdown()
 	w.win.Close()
+
+	if w.onClosed != nil {
+		w.onClosed()
+	}
 }
 
 // shutdown stops the consumer and the pipeline exactly once.
 func (w *PreviewWindow) shutdown() {
 	w.stopped.Do(func() {
+		w.mu.Lock()
 		close(w.done)
+		w.mu.Unlock()
 
-		key := w.key
+		// Detaches the pipeline now and releases the device in the
+		// background; a window opened right after this one waits for the
+		// release in start.
+		w.mgr.StopKeyAsync(w.key)
 
-		go func() {
-			w.mgr.StopKey(key)
-			w.log.Debug("preview stopped", "device", key)
-
-			if w.onStopped != nil {
-				w.onStopped()
-			}
-		}()
+		// The pipeline is out of the manager already, so the status
+		// monitor drops Previewing on this nudge instead of its next cycle.
+		if w.onStopped != nil {
+			w.onStopped()
+		}
 	})
 }
 

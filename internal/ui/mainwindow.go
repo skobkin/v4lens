@@ -270,8 +270,10 @@ func (m *MainWindow) onClose() {
 		m.app.NudgeStatusMonitor()
 	}
 
+	// The streams are gone, so the Preview window has nothing left to show:
+	// close it too (onClosed drops the reference).
 	if m.previewWin != nil {
-		m.previewWin.shutdown()
+		m.previewWin.closeWindow()
 	}
 
 	m.win.Hide()
@@ -328,9 +330,20 @@ func (m *MainWindow) previewDevice(key string) {
 		m.previewWin.win.Close()
 	}
 
-	m.previewWin = NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
-	m.previewWin.onStopped = m.app.NudgeStatusMonitor
-	m.previewWin.Show(key)
+	pw := NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
+	pw.Dispatch = m.Dispatch
+	pw.onStopped = m.app.NudgeStatusMonitor
+
+	// A closed window cannot be shown again: forget it so the next Preview
+	// click builds a fresh one instead of focusing the dead window.
+	pw.onClosed = func() {
+		if m.previewWin == pw {
+			m.previewWin = nil
+		}
+	}
+
+	m.previewWin = pw
+	pw.Show(key)
 	m.app.NudgeStatusMonitor()
 }
 
@@ -353,7 +366,7 @@ func (m *MainWindow) onEvent(ev app.Event) {
 		m.showMainWindow()
 	case app.PreviewState:
 		// Reserved, never published: status and tray display are carried by
-		// DevicesChanged (D018).
+		// DevicesChanged (D019).
 	}
 }
 
@@ -462,7 +475,7 @@ func (m *MainWindow) selectDevice(key string) {
 // next to it. Vocabulary: green Available, primary Previewing (V4Lens's own
 // preview), amber Busy (confirmed conflict evidence) with the optional
 // holder process name, yellow Possibly-in-use (explicitly uncertain passive
-// evidence — an external process holds the node open; D018), neutral
+// evidence — an external process holds the node open; D019), neutral
 // Disconnected (PRODUCT_SPEC §3 — no invented states, never "Idle").
 func (m *MainWindow) updateStatusDot() {
 	name := theme.ColorNameDisabled
@@ -499,7 +512,7 @@ func (m *MainWindow) updateStatusDot() {
 // the UI thread). The names come from a /proc scan of processes with the
 // device OPEN: they are explicitly best-effort diagnostic detail — an open
 // fd does not prove an active stream, so the wording must not present them
-// as attribution of the camera's usage (D018). The state name itself
+// as attribution of the camera's usage (D019). The state name itself
 // carries the evidence level: "Busy" is a confirmed conflict, "Possibly in
 // use" is explicitly uncertain. The plain label comes from the domain
 // vocabulary, not a UI-local copy.

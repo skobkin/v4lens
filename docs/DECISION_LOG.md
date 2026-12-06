@@ -185,7 +185,16 @@ Go+Fyne projects (aimon, qBtRemoteGo). Adopted specifics:
 Prerequisite on the CI side: the `GITEA_TOKEN` Woodpecker secret must
 exist for this repository (Forgejo token, as in aimon/qBtRemoteGo).
 
-## 2026-12-06 — D018 — Device usage indication: passive evidence only, no active probing
+## 2026-12-06 — D018 — Preview window lifecycle on close
+
+- Closing the Preview window (system close button) ends that preview
+  session; the next `Preview` action opens a fresh window. A closed
+  window is never reused or merely focused.
+- Closing the main window (hide-to-tray) already stops every preview
+  stream; the Preview window is now closed with it rather than left on
+  screen showing a stopped stream. Quit does the same.
+
+## 2026-12-06 — D019 — Device usage indication: passive evidence only, no active probing
 
 Issue #2: show device usage in the app UI and on the tray icon. During review this feature went through three drafts that all centered on an active node probe; the probe was removed before merge (owner decision, 2026-12-06), so this entry records the final design and why the probe was rejected.
 

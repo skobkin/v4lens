@@ -79,7 +79,7 @@ type DeviceView struct {
 	// Holder is the best-effort /proc process names holding the device
 	// node open ("" when none known). It is diagnostic display detail for
 	// Busy and, as the sole passive input, the determinant of the
-	// explicitly uncertain Possibly-in-use state (D018) — an open fd
+	// explicitly uncertain Possibly-in-use state (D019) — an open fd
 	// neither proves nor disproves streaming and never claims a confirmed
 	// conflict.
 	Holder string

@@ -110,7 +110,7 @@ const (
 
 	// StatusPossibleUse is the explicitly uncertain state for passive
 	// evidence: one or more external processes hold the device node open
-	// (D018). An open fd neither proves nor disproves streaming — this
+	// (D019). An open fd neither proves nor disproves streaming — this
 	// state must never be presented as a confirmed busy/conflict.
 	StatusPossibleUse
 )

@@ -16,7 +16,7 @@ type v4lensTheme struct {
 }
 
 // ColorNamePossibleUse is the V4Lens theme color name for the explicitly
-// uncertain "Possibly in use" device state (D018): a yellow distinct from
+// uncertain "Possibly in use" device state (D019): a yellow distinct from
 // confirmed Busy's warning amber, so the two evidence levels never read
 // the same.
 const ColorNamePossibleUse fyne.ThemeColorName = "v4lensPossibleUse"

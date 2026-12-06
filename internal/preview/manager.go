@@ -16,6 +16,10 @@ type Manager struct {
 
 	mu        sync.Mutex
 	pipelines map[string]*Pipeline
+
+	// stopping holds, per device key, a channel closed once the latest
+	// asynchronous teardown of that key's pipeline has released the device.
+	stopping map[string]chan struct{}
 }
 
 // NewManager builds an empty manager.
@@ -24,7 +28,7 @@ func NewManager(open Opener, log *slog.Logger) *Manager {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	return &Manager{open: open, log: log, pipelines: map[string]*Pipeline{}}
+	return &Manager{open: open, log: log, pipelines: map[string]*Pipeline{}, stopping: map[string]chan struct{}{}}
 }
 
 // PipelineFor returns the pipeline for key, creating it on first use. The
@@ -83,6 +87,63 @@ func (m *Manager) StreamingKeys() []string {
 	}
 
 	return keys
+}
+
+// StopKeyAsync detaches one device's pipeline immediately and stops it in
+// the background, so the UI never waits on device teardown. Because the
+// pipeline is removed before returning, a PipelineFor call made afterwards
+// builds a fresh pipeline instead of reusing the one being torn down. Use
+// WaitStopped to hold off reopening the device until the old stream is
+// released.
+func (m *Manager) StopKeyAsync(key string) {
+	m.mu.Lock()
+	p := m.pipelines[key]
+	delete(m.pipelines, key)
+
+	if p == nil {
+		m.mu.Unlock()
+
+		return
+	}
+
+	prev := m.stopping[key]
+	done := make(chan struct{})
+	m.stopping[key] = done
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+
+		// Teardowns of one key are chained so that "done" always means the
+		// device is free of every earlier stream as well.
+		if prev != nil {
+			<-prev
+		}
+
+		p.Stop()
+
+		m.log.Debug("preview stopped", "device", key)
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+
+		if m.stopping[key] == done {
+			delete(m.stopping, key)
+		}
+	}()
+}
+
+// WaitStopped blocks until every StopKeyAsync teardown requested for key so
+// far has finished (returns immediately when none is in flight). Call it off
+// the UI goroutine before opening the device again.
+func (m *Manager) WaitStopped(key string) {
+	m.mu.Lock()
+	done := m.stopping[key]
+	m.mu.Unlock()
+
+	if done != nil {
+		<-done
+	}
 }
 
 // StopAll stops every pipeline (app shutdown).

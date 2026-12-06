@@ -61,7 +61,7 @@ func Run(a *app.App, previews *preview.Manager, dirs platform.Dirs, background b
 	m.background = background
 	m.Start()
 
-	// Tray mark reflecting the aggregate device state (D018): state-colored
+	// Tray mark reflecting the aggregate device state (D019): state-colored
 	// static variants, or the neutral mark in the active variant's
 	// foreground color so it stays visible on light and dark panels alike.
 	// Re-applied when the desktop color scheme flips (the listener fires

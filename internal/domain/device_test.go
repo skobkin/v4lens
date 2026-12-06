@@ -4,7 +4,7 @@ import "testing"
 
 // TestDeviceStatusString: the UI vocabulary comes from the domain — every
 // state must render its truthful name, including the explicitly uncertain
-// Possibly-in-use (D018), which must stay visibly distinct from Busy.
+// Possibly-in-use (D019), which must stay visibly distinct from Busy.
 func TestDeviceStatusString(t *testing.T) {
 	cases := map[DeviceStatus]string{
 		StatusDisconnected: "Disconnected",
