@@ -17,6 +17,7 @@ internal/preview/       stream + decode + latest-frame pipeline
 internal/config/        app preferences/config
 internal/platform/      autostart, single-instance, activation, XDG paths
 internal/logging/       slog manager and file lifecycle
+internal/updates/       release-feed update checks (go4updates, Forgejo releases)
 internal/ui/            Fyne windows/widgets/view-model glue
 internal/resources/     icon/resources
 ```
@@ -212,6 +213,11 @@ Resident application behavior:
 - closing main/Preview windows does not necessarily exit the resident app;
 - explicit Quit shuts down preview/device workers, activation listener, log file and tray cleanly.
 
+Update restart and quit (D020):
+
+- after an in-app update, the restart relaunches the new binary only after the main run loop has returned, i.e. after the instance lock, activation listener and log file have been released, so the new process never collides with the old instance;
+- Quit is refused while an update is being installed; shutdown waits for a running install to finish before the application stops.
+
 Adapt qBtRemoteGo's Unix `flock` and activation-forwarding pattern rather than creating a second unrelated mechanism.
 
 ## 11. Autostart and future desktop packaging
@@ -267,6 +273,8 @@ Log device IDs/paths needed for diagnostics but never log raw frame data. Keep m
 ## 13. Notifications
 
 Use desktop notifications for meaningful background failures such as a default profile being only partially applied. Avoid repeated notification spam for the same persistent failure during a reconnect/retry loop.
+
+An update-available notification (D020) is sent once per version, and only while the main window is hidden; when the window is visible the release dialog opens directly instead. A manual check claims the version too, so it is not announced again afterwards.
 
 Interactive main-window actions should additionally show a concise in-app result with access to details.
 

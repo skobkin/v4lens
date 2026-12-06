@@ -154,6 +154,8 @@ Menu/overflow actions should provide at least:
 - Delete…
 - Manage profiles… if/when a dedicated management window is useful
 
+The overflow menu also carries the non-profile actions Preferences… and Check for updates… (D020), so the update check is reachable even when no tray is available.
+
 The current profile is visibly dirty when actual relevant device state differs from its saved content. Example footer:
 
 ```text
@@ -208,6 +210,7 @@ Other device       ›
 ☑ Start with system
 ☑ Apply profile on start
 ────────────────
+Check for updates…      # "Update available: X…" when one is pending
 Preferences
 Quit
 ```
@@ -215,6 +218,8 @@ Quit
 Each device has its own profile submenu. Selecting a profile applies it immediately.
 
 `Start with system` and `Apply profile on start` are the same settings shown in Preferences, not duplicate state.
+
+`Check for updates…` runs a manual check (D020): it reveals the main window first and then shows the result dialog, or an error dialog when the check fails. When an automatic check found a newer stable release while the main window was hidden, the item reads `Update available: X…` instead and opens the release dialog; the window is never opened by the automatic check itself. The release dialog offers the in-app update unless the build disables it (package-manager builds).
 
 The tray icon reflects the aggregate device state (D019): amber while any device's effective status is Busy (confirmed), else yellow while any is Possibly-in-use (explicitly uncertain), else blue while any is Previewing, else green while any device's effective status is Available; a device whose resolved status is Disconnected never turns the tray green. With no usable device it is the neutral brand mark. State-colored icons keep explicit fills; the neutral mark re-tints on color-scheme changes.
 
@@ -225,6 +230,7 @@ Separate small window. MVP settings:
 - Start with system
 - Apply profile on start
 - Notify on meaningful partial/default-profile apply failures
+- Check for updates automatically (on by default; D020)
 - Log level: debug / info / warn / error
 - Log to file
 

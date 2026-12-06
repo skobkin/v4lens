@@ -56,6 +56,18 @@ v4lens --background   # start resident without opening the main window
 
 Only one instance runs per user; a second launch activates the existing one.
 
+## Updates
+
+V4Lens checks the project's releases feed on the Forgejo instance at startup and every 12 hours, and tells you when a newer stable version exists. This is the only network request the app makes, and it sends no device or profile data. Checks are on by default and can be turned off with "Check for updates automatically" in Preferences; builds without a release version (`dev`) never check automatically.
+
+- **Manual check:** "Check for updates…" in the tray menu or the main window's overflow menu.
+- **In-app update:** the release dialog can download and install the new version (verified against the release `checksums.txt`) and restart V4Lens.
+- **Package-manager builds:** build with `-tags no_selfupdate` to disable in-app installation; the dialog then points users to their package manager.
+
+```sh
+go build -trimpath -tags no_selfupdate -o v4lens ./cmd/v4lens
+```
+
 ## Files
 
 | Purpose | Location |

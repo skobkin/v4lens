@@ -214,3 +214,24 @@ Issue #2: show device usage in the app UI and on the tray icon. During review th
 - **Preview publication (independent of usage indication, same branch):** the preview pipeline publishes immutable snapshot copies instead of reusing a 3-slot ring (the UI may rasterize a published image arbitrarily late, so refilling published memory could show torn frames), and drops frames superseded within one render window before decoding them. Memory stays bounded.
 
 **Known limitations, recorded honestly:** the `/proc` scan sees only same-user processes (other users' `fd` directories are unreadable) and cannot see kernel-internal users, so its absence proves nothing; an idle-but-open process (PipeWire monitor clients, device managers) can show a benign Possibly-in-use indefinitely — that IS the accepted uncertainty of the state, not a defect to fix; rapid open/close cycles can bounce the status between cycles; a Busy caused by a transient external owner lingers until one of V4Lens's own operations succeeds.
+
+## 2026-12-06 — D020 — Update checks and self-update
+
+The first outbound network request of the app: a release check against the Forgejo releases feed of `git.skobk.in/skobkin/v4lens` (the instance that hosts the releases, D017), implemented with `github.com/skobkin/go4updates` v0.2.0. This refines the MVP non-goal "network/remote-control server" (`MVP_SCOPE.md`): an outbound release check is neither a server nor cloud/profile sync (D012), and the non-goals stand unchanged.
+
+- **Privacy:** the releases feed is the only outbound request. It carries no device, profile or usage data.
+- **When:** checks are on by default, once at startup and then every 12 h. The preference is `check_for_updates` in `config.yaml` with a Preferences toggle ("Check for updates automatically"). Dev builds (`dev` version) never check automatically. A manual "Check for updates…" is always available from the tray and the overflow menu, regardless of the preference and build.
+- **What:** stable releases only; prereleases are ignored.
+- **Presentation:** when the main window is hidden, one desktop notification per version is sent and the tray item becomes "Update available: X…"; the window is never forced open. When the window is visible, the release dialog opens directly.
+- **Self-update** from the release dialog:
+  - the downloaded archive is verified by SHA-256 against the release `checksums.txt`;
+  - the previous binary is kept as `<exe>.go4updates.old` and retired on the next start;
+  - Quit is refused while an install runs;
+  - "Restart" relaunches the new binary only after the single-instance lock has been released;
+  - the `no_selfupdate` build tag compiles self-update out for package-manager builds (the dialog then shows the update but does not install it).
+- **Release contract:** the Linux amd64 archive name `v4lens_<ver>_linux_amd64.tar.gz` (D017) must keep matching go4updates' asset matcher; renaming the archive would silently disable in-app updates.
+
+**Rejected.**
+
+- **Opt-in checks:** privacy-by-default was considered, but a release check that nobody enables means users never learn about fixes; the request carries no personal data and is trivially disabled, so on-by-default was chosen (owner decision).
+- **Revealing the main window automatically** when an update is found: a resident tray app must not pop windows up unprompted; the notification plus tray item is enough.

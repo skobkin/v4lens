@@ -68,6 +68,7 @@ steps:
       # windowing build (no tag) is still compiled by the `build` step.
       - apk add --no-cache git build-base linux-headers
       - go vet -tags ci ./...
+      - go vet -tags ci,no_selfupdate ./...
 
   test:
     image: golang:1.27-alpine
