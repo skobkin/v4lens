@@ -37,6 +37,7 @@ func TestTrayMenuStructure(t *testing.T) {
 		"-",
 		"Start with system",
 		"Apply profile on start",
+		"Check for updates…",
 		"Preferences…",
 		"Quit",
 	}

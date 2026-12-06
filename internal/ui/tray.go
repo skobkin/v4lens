@@ -60,11 +60,32 @@ func (m *MainWindow) buildTrayMenu() *fyne.Menu {
 		fyne.NewMenuItemSeparator(),
 		m.buildTrayAutostartItem(),
 		m.buildTrayApplyOnStartItem(),
+		m.buildTrayUpdateItem(),
 		fyne.NewMenuItemWithIcon("Preferences…", theme.SettingsIcon(), m.showPreferences),
-		fyne.NewMenuItemWithIcon("Quit", theme.NewThemedResource(resources.PowerIcon), m.onQuit),
+		m.buildTrayQuitItem(),
 	)
 
 	return fyne.NewMenu("", items...)
+}
+
+// buildTrayUpdateItem is the manual update check, or the announcement of an
+// update found while the window was hidden. It is disabled while a manual
+// check is in flight (the menu is republished when that changes).
+func (m *MainWindow) buildTrayUpdateItem() *fyne.MenuItem {
+	item := fyne.NewMenuItemWithIcon(m.updateItemLabel(), theme.DownloadIcon(), m.onUpdateItem)
+	item.Disabled = m.upd.checking.Load()
+
+	return item
+}
+
+// buildTrayQuitItem is the guarded Quit entry. IsQuit is set explicitly:
+// without it Fyne appends its own Quit item (its label match is
+// locale-dependent), which would bypass the install guard.
+func (m *MainWindow) buildTrayQuitItem() *fyne.MenuItem {
+	item := fyne.NewMenuItemWithIcon("Quit", theme.NewThemedResource(resources.PowerIcon), m.onQuit)
+	item.IsQuit = true
+
+	return item
 }
 
 // buildTrayPreviewItem is a direct action with exactly one usable device,
@@ -153,6 +174,7 @@ func (m *MainWindow) buildTrayApplyOnStartItem() *fyne.MenuItem {
 // activation).
 func (m *MainWindow) showMainWindow() {
 	m.background = false
+	m.windowHidden = false
 	m.win.Show()
 	m.win.RequestFocus()
 }

@@ -78,6 +78,16 @@ type MainWindow struct {
 	dirs       platform.Dirs
 	background bool // started with --background (main window hidden)
 
+	// windowHidden is true while the main window is hidden (UI goroutine
+	// only): set by onClose and a --background start, cleared whenever the
+	// window is shown. Unlike background it is never cleared by anything
+	// but an actual show, so it tells hidden-window presentation (update
+	// notifications) from visible-window presentation (dialogs).
+	windowHidden bool
+
+	// upd is the update-check and self-update state (D020).
+	upd updateState
+
 	// UI state lives only on the dispatch/UI goroutine — no locks.
 	devices     []app.DeviceView
 	labels      []string
@@ -221,7 +231,20 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 
 // Show reveals the window.
 func (m *MainWindow) Show() {
+	m.windowHidden = false
 	m.win.Show()
+}
+
+// setupUpdates wires update checks and self-update. executable is the
+// resolved path of the running binary ("" offers no restart after an
+// update). The returned function finishes the startup (retires the version
+// replaced by an earlier update, then starts periodic checks); it blocks
+// and must run on its own goroutine.
+func (m *MainWindow) setupUpdates(executable string) func(ctx context.Context) {
+	m.setupUpdateChecker()
+	m.setupSelfUpdate(executable)
+
+	return func(ctx context.Context) { m.finishStartup(ctx, cleanupRetryDelay) }
 }
 
 // Start subscribes to the app event bus, pumps events into the UI and
@@ -276,16 +299,39 @@ func (m *MainWindow) onClose() {
 		m.previewWin.closeWindow()
 	}
 
+	m.windowHidden = true
 	m.win.Hide()
 }
 
-// onQuit tears the whole application down (tray Quit action).
+// onQuit is the tray Quit action: it refuses while an update is being
+// installed, otherwise tears the whole application down.
 func (m *MainWindow) onQuit() {
+	if m.refuseWhileInstalling() {
+		return
+	}
+
+	m.quit()
+}
+
+// quit tears the whole application down. A pending update download is
+// canceled and a running installation is waited for, so the executable is
+// never left half replaced.
+func (m *MainWindow) quit() {
 	if m.unsub != nil {
 		m.unsub()
 	}
 
 	m.onClose()
+
+	m.stopUpdateWork()
+	m.shutdownSelfUpdate()
+
+	// Stopped while the event loop still runs: an announcement enqueued by
+	// the checker's handler is then handled on the UI goroutine instead of
+	// running inline after the loop has ended.
+	if m.upd.checker != nil {
+		m.upd.checker.Stop()
+	}
 
 	m.app.Stop()
 	m.fa.Quit()
@@ -358,6 +404,7 @@ func (m *MainWindow) onEvent(ev app.Event) {
 	case app.ApplyFinished:
 		m.onApplyFinished(e)
 	case app.PrefsChanged:
+		m.applyUpdateCheckSetting(e.Prefs.CheckUpdates)
 		m.updateFooter()
 		m.rebuildTray()
 	case app.ActivationRequested:
@@ -601,6 +648,7 @@ func (m *MainWindow) showOverflow() {
 		fyne.NewMenuItem("Set selected as default", m.actions.setDefault),
 		fyne.NewMenuItem("Delete profile…", m.actions.remove),
 		fyne.NewMenuItem("Preferences…", m.showPreferences),
+		fyne.NewMenuItem("Check for updates…", m.checkForUpdates),
 	)
 
 	popup := widget.NewPopUpMenu(menu, m.win.Canvas())

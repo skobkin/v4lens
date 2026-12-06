@@ -23,6 +23,7 @@ type PreferencesWindow struct {
 	notifyIssues    *widget.Check
 	logLevel        *widget.Select
 	logToFile       *widget.Check
+	checkUpdates    *widget.Check
 	applyBtn        *widget.Button
 }
 
@@ -51,6 +52,9 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 	p.logToFile = widget.NewCheck("Write log to file (XDG state)", nil)
 	p.logToFile.SetChecked(prefs.LogToFile)
 
+	p.checkUpdates = widget.NewCheck("Check for updates automatically", nil)
+	p.checkUpdates.SetChecked(prefs.CheckUpdates)
+
 	p.applyBtn = widget.NewButton("Apply", p.apply)
 
 	form := widget.NewForm(
@@ -59,6 +63,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 		widget.NewFormItem("Notifications", p.notifyIssues),
 		widget.NewFormItem("Logging", p.logLevel),
 		widget.NewFormItem("Logging", p.logToFile),
+		widget.NewFormItem("Updates", p.checkUpdates),
 	)
 
 	p.win.SetContent(container.NewVBox(
@@ -66,7 +71,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 		container.NewHBox(p.applyBtn),
 	))
 
-	p.win.Resize(fyne.NewSize(420, 300))
+	p.win.Resize(fyne.NewSize(420, 340))
 
 	return p
 }
@@ -82,6 +87,7 @@ func (p *PreferencesWindow) apply() {
 	prefs.ApplyOnStart = p.applyOnStart.Checked
 	prefs.NotifyApplyIssues = p.notifyIssues.Checked
 	prefs.LogToFile = p.logToFile.Checked
+	prefs.CheckUpdates = p.checkUpdates.Checked
 
 	if p.logLevel.Selected != "" {
 		prefs.LogLevel = p.logLevel.Selected

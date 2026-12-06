@@ -9,7 +9,11 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
+	"path/filepath"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
 	"git.skobk.in/skobkin/v4lens/internal/buildinfo"
@@ -25,12 +29,65 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	// Resolved before anything can replace the binary: after an update the
+	// running file is no longer the one installed under its name.
+	executable, resolveErr := resolveExecutable()
+
+	restart, err := run(executable, resolveErr)
+	if err != nil {
 		os.Exit(1)
+	}
+
+	// run has returned, so its deferred calls released the single-instance
+	// lock, closed the activation server and the log: the new process can
+	// take them over.
+	if restart {
+		if err := relaunch(executable, (*exec.Cmd).Start); err != nil {
+			reportRestartFailure(err)
+			os.Exit(1)
+		}
 	}
 }
 
-func run() error {
+// resolveExecutable returns the symlink-free path of the running binary.
+func resolveExecutable() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate executable: %w", err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve executable symlinks: %w", err)
+	}
+
+	return resolved, nil
+}
+
+// relaunch starts executable without waiting for it. The startup arguments
+// are not repeated: the restart was requested from a visible dialog, so the
+// window must not start hidden (--background) either.
+func relaunch(executable string, start func(*exec.Cmd) error) error {
+	cmd := exec.Command(executable) // #nosec G204 -- restarting this very program
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := start(cmd); err != nil {
+		return fmt.Errorf("start %s: %w", executable, err)
+	}
+
+	return nil
+}
+
+// reportRestartFailure reports a failed relaunch. run has closed the log
+// file by now, so the error goes to stderr and the default slog handler.
+func reportRestartFailure(err error) {
+	slog.Error("restart after update", "err", err)
+
+	_, _ = fmt.Fprintf(os.Stderr, "v4lens: restart after update: %v\n", err)
+}
+
+func run(executable string, resolveErr error) (restart bool, err error) {
 	background := flag.Bool("background", false, "start with the main window hidden (tray only)")
 	flag.Parse()
 
@@ -62,6 +119,13 @@ func run() error {
 		"config", dirs.AppConfigFile(),
 	)
 
+	// Reported only now, so that it reaches the log.
+	if resolveErr != nil {
+		logger.Warn("resolve executable path; restart after an update is unavailable", "err", resolveErr)
+
+		executable = ""
+	}
+
 	// Single instance (flock): a second launch forwards activation to the
 	// running one and exits successfully.
 	lock, err := platform.AcquireInstanceLock(dirs)
@@ -72,15 +136,15 @@ func run() error {
 			if err := platform.ForwardActivation(dirs); err != nil {
 				logger.Warn("activation forward failed", "err", err)
 
-				return err
+				return false, err
 			}
 
-			return nil
+			return false, nil
 		}
 
 		logger.Error("instance lock failed", "err", err)
 
-		return err
+		return false, err
 	}
 
 	defer func() {
@@ -115,7 +179,7 @@ func run() error {
 	if err != nil {
 		logger.Error("app bootstrap failed", "err", err)
 
-		return err
+		return false, err
 	}
 
 	// Second-instance activation flows through the bus: the HTTP handler
@@ -137,7 +201,5 @@ func run() error {
 
 	// ui.Run subscribes the window to the bus and starts the application
 	// layer afterwards, so initial discovery events reach the UI.
-	ui.Run(application, previews, dirs, *background, logger)
-
-	return nil
+	return ui.Run(application, previews, dirs, *background, executable, logger), nil
 }
