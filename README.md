@@ -58,7 +58,7 @@ Only one instance runs per user; a second launch activates the existing one.
 
 ## Updates
 
-V4Lens checks the project's releases feed on the Forgejo instance at startup and every 12 hours, and tells you when a newer stable version exists. This is the only network request the app makes, and it sends no device or profile data. Checks are on by default and can be turned off with "Check for updates automatically" in Preferences; builds without a release version (`dev`) never check automatically.
+V4Lens checks the project's releases feed on the Forgejo instance at startup and every 12 hours, and tells you when a newer stable version exists. The release check is the only network request the app makes on its own (installing an update from the release dialog downloads the release archive, only when you ask), and it sends no device or profile data. Checks are on by default and can be turned off with "Check for updates automatically" in Preferences; builds without a release version (`dev`) never check automatically.
 
 - **Manual check:** "Check for updates…" in the tray menu or the main window's overflow menu.
 - **In-app update:** the release dialog can download and install the new version (verified against the release `checksums.txt`) and restart V4Lens.

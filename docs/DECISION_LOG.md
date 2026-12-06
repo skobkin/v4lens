@@ -219,7 +219,7 @@ Issue #2: show device usage in the app UI and on the tray icon. During review th
 
 The first outbound network request of the app: a release check against the Forgejo releases feed of `git.skobk.in/skobkin/v4lens` (the instance that hosts the releases, D017), implemented with `github.com/skobkin/go4updates` v0.2.0. This refines the MVP non-goal "network/remote-control server" (`MVP_SCOPE.md`): an outbound release check is neither a server nor cloud/profile sync (D012), and the non-goals stand unchanged.
 
-- **Privacy:** the releases feed is the only outbound request. It carries no device, profile or usage data.
+- **Privacy:** the releases feed is the only outbound request the app makes on its own; installing an update downloads the release archive and `checksums.txt`, and only on the user's request. It carries no device, profile or usage data.
 - **When:** checks are on by default, once at startup and then every 12 h. The preference is `check_for_updates` in `config.yaml` with a Preferences toggle ("Check for updates automatically"). Dev builds (`dev` version) never check automatically. A manual "Check for updates…" is always available from the tray and the overflow menu, regardless of the preference and build.
 - **What:** stable releases only; prereleases are ignored.
 - **Presentation:** when the main window is hidden, one desktop notification per version is sent and the tray item becomes "Update available: X…"; the window is never forced open. When the window is visible, the release dialog opens directly.

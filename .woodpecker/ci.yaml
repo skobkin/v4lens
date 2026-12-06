@@ -52,6 +52,7 @@ steps:
       # importer that cannot read Go 1.27 export data (v5 > max v4).
       - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
       - golangci-lint run --build-tags ci ./...
+      - golangci-lint run --build-tags ci,no_selfupdate ./...
 
   vet:
     image: golang:1.27-alpine
@@ -86,6 +87,7 @@ steps:
       - apk add --no-cache git build-base linux-headers
       # Integration tests stay behind the `integration` build tag; baseline CI needs no camera.
       - go test -tags ci ./...
+      - go test -tags ci,no_selfupdate ./internal/ui/...
 
   build:
     image: golang:1.27-alpine
