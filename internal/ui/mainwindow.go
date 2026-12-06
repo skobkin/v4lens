@@ -322,8 +322,19 @@ func (m *MainWindow) previewDevice(key string) {
 		m.previewWin.win.Close()
 	}
 
-	m.previewWin = NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
-	m.previewWin.Show(key)
+	pw := NewPreviewWindow(m.fa, m.preview, m.app.ActiveCapture, m.log)
+	pw.Dispatch = m.Dispatch
+
+	// A closed window cannot be shown again: forget it so the next Preview
+	// click builds a fresh one instead of focusing the dead window.
+	pw.onClosed = func() {
+		if m.previewWin == pw {
+			m.previewWin = nil
+		}
+	}
+
+	m.previewWin = pw
+	pw.Show(key)
 }
 
 func (m *MainWindow) onEvent(ev app.Event) {

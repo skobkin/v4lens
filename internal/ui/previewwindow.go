@@ -33,6 +33,10 @@ type PreviewWindow struct {
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.
 	Dispatch func(fn func())
 
+	// onClosed is called on the UI goroutine after the user closed the
+	// window, so the owner can drop its reference to the dead window.
+	onClosed func()
+
 	win     fyne.Window
 	key     string
 	pipe    *preview.Pipeline
@@ -306,10 +310,14 @@ func (w *PreviewWindow) setImage(img image.Image) {
 
 // closeRequested is the window close intercept: stop the event consumer
 // and tear the pipeline down asynchronously (the UI never waits on device
-// teardown).
+// teardown), then let the owner forget this window.
 func (w *PreviewWindow) closeRequested() {
 	w.shutdown()
 	w.win.Close()
+
+	if w.onClosed != nil {
+		w.onClosed()
+	}
 }
 
 // shutdown stops the consumer and the pipeline exactly once.
