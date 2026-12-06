@@ -31,6 +31,10 @@ type Prefs struct {
 	// LogToFile routes logs to the XDG state log file instead of stderr.
 	LogToFile bool `yaml:"log_to_file"`
 
+	// CheckUpdates enables periodic release checks (D020). Manual checks are
+	// always available regardless of this flag.
+	CheckUpdates bool `yaml:"check_for_updates"`
+
 	// Defaults maps a stable device key to its default profile name.
 	Defaults map[string]string `yaml:"default_profiles,omitempty"`
 }
@@ -43,6 +47,7 @@ func Default() Prefs {
 		NotifyApplyIssues: true,
 		LogLevel:          "info",
 		LogToFile:         true,
+		CheckUpdates:      true,
 		Defaults:          map[string]string{},
 	}
 }
@@ -75,7 +80,9 @@ func (s *Store) Load() (Prefs, error) {
 		return Prefs{}, fmt.Errorf("read config: %w", err)
 	}
 
-	var prefs Prefs
+	// Unmarshal over the defaults so keys absent from an existing file keep
+	// their default instead of the zero value.
+	prefs := Default()
 
 	if err := yaml.Unmarshal(data, &prefs); err != nil {
 		return Prefs{}, fmt.Errorf("parse config %s: %w", s.path, err)
