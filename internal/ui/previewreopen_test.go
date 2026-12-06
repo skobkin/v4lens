@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"fyne.io/fyne/v2/test"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
 	"git.skobk.in/skobkin/v4lens/internal/preview"
 )
 
@@ -108,5 +112,72 @@ func TestPreviewCloseDetachesPipelineSynchronously(t *testing.T) {
 
 	if m.preview.Lookup(fixtureKey) != nil {
 		t.Fatal("closing the window must detach its pipeline synchronously")
+	}
+}
+
+// A window closed while its start goroutine is still resolving the capture
+// config must not start a pipeline afterwards: nobody would own that stream.
+func TestPreviewClosedBeforeStartNeverOpensDevice(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		closeFirst bool
+	}{
+		{"control: window left open starts the stream", false},
+		{"window closed during config lookup", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newTestEnv(t)
+
+			release := make(chan struct{})
+			lookupEntered := make(chan struct{})
+			opened := make(chan struct{}, 1)
+
+			active := func(context.Context, string) (domain.CaptureConfig, error) {
+				close(lookupEntered)
+				<-release
+
+				return domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}, nil
+			}
+
+			mgr := preview.NewManager(func(context.Context, string, device.StreamConfig) (device.Stream, error) {
+				opened <- struct{}{}
+
+				return nil, errors.New("not used")
+			}, discardLogger())
+
+			w := NewPreviewWindow(test.NewApp(), mgr, active, discardLogger())
+			w.Dispatch = func(func()) {}
+
+			w.Show(fixtureKey)
+
+			select {
+			case <-lookupEntered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("start never reached the capture config lookup")
+			}
+
+			if tc.closeFirst {
+				w.closeWindow()
+			}
+
+			close(release)
+
+			select {
+			case <-opened:
+				if tc.closeFirst {
+					t.Fatal("a closed preview window opened the device")
+				}
+			case <-time.After(500 * time.Millisecond):
+				if !tc.closeFirst {
+					t.Fatal("control: the open window never started its stream")
+				}
+			}
+
+			if tc.closeFirst && mgr.Lookup(fixtureKey) != nil {
+				t.Fatal("a closed preview window left a pipeline registered")
+			}
+
+			t.Cleanup(func() { mgr.StopAll() })
+		})
 	}
 }
