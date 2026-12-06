@@ -1,5 +1,10 @@
+# Branches are checked through their pull request; a plain push runs only on
+# master. Matching both events for a PR branch ran every pipeline twice.
 when:
-  - event: [push, pull_request, tag]
+  - event: pull_request
+  - event: push
+    branch: master
+  - event: tag
 
 # Full history: GoReleaser derives the changelog from tag-to-tag commits.
 clone:
