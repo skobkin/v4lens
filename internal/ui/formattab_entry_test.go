@@ -272,3 +272,75 @@ func TestFormatTabQueuedApplySurvivesAnUnchangedSnapshot(t *testing.T) {
 		t.Fatalf("the apply was forgotten, status %q", r.tab.status.Text)
 	}
 }
+
+func TestFormatTabRefusalIsForgottenByARebuild(t *testing.T) {
+	tab := freeSizeTab(t)
+	q := make(dispatchQueue, 4)
+	tab.Dispatch = q.dispatch
+	applied := make(chan domain.CaptureConfig, 1)
+	tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		applied <- cfg
+
+		return cfg, nil
+	}
+
+	focusIn(t, tab, tab.wEntry)
+	tab.wEntry.SetText("640")
+	focusIn(t, tab, tab.hEntry)
+	tab.hEntry.SetText("tall")
+	tab.win.Canvas().Unfocus()
+
+	active := activeUYVY()
+	active.Interval = nil
+	tab.SetSnapshot(oneInput, twoFormats, active)
+	test.Tap(tab.applyBtn)
+
+	if !tab.applying[tab.key] {
+		t.Fatalf("an unrelated Apply was swallowed, status %q", tab.status.Text)
+	}
+
+	q.expect()
+	<-applied
+}
+
+func TestFormatTabSaysWhenARateWasClamped(t *testing.T) {
+	stepwise := []domain.IntervalCap{{
+		Type: domain.IntervalStepwise,
+		Min:  domain.FrameInterval{Num: 1, Den: 60}, Max: domain.FrameInterval{Num: 1, Den: 5},
+		Step: domain.FrameInterval{Num: 1, Den: 60},
+	}}
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: stepwise, 640: stepwise})
+	r.q.expect()
+
+	const note = "500 fps is not supported; using 60 fps."
+
+	r.tab.fpsEntry.SetText("500")
+	r.tab.fpsEntry.OnSubmitted("500")
+
+	if !contains(r.tab.status.Text, note) {
+		t.Fatalf("status = %q", r.tab.status.Text)
+	}
+
+	// Applying, and the refresh it brings, keep saying it.
+	r.tab.applyBtn.OnTapped()
+	cfg := <-r.applied
+	r.q.expect()
+
+	if !contains(r.tab.status.Text, note) {
+		t.Fatalf("status after apply = %q", r.tab.status.Text)
+	}
+
+	r.tab.SetSnapshot(oneInput, twoFormats, cfg)
+	r.q.expect()
+
+	if !contains(r.tab.status.Text, note) {
+		t.Fatalf("status after the refresh = %q", r.tab.status.Text)
+	}
+
+	r.tab.sizeSel.SetSelected("640×480")
+	r.q.expect()
+
+	if contains(r.tab.status.Text, note) {
+		t.Fatalf("status after another choice = %q", r.tab.status.Text)
+	}
+}

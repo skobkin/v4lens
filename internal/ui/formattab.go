@@ -82,7 +82,9 @@ type FormatTab struct {
 	// rejected is set when leaving a field refused its text and put it back:
 	// the tap on Apply that took the focus must not send something else in
 	// its place.
-	rejected  bool
+	rejected bool
+	// note says how a typed rate was changed; it stays until another choice.
+	note      string
 	status    *widget.Label
 	current   *widget.Label
 	applyBtn  *widget.Button
@@ -214,7 +216,7 @@ func (t *FormatTab) releaseEntries() {
 	}
 
 	t.wEntry, t.hEntry, t.fpsEntry = nil, nil, nil
-	t.rejected = false
+	t.rejected, t.note = false, ""
 }
 
 // makeEntries builds the typed fields. They are kept across refreshes of one
@@ -281,6 +283,8 @@ func (t *FormatTab) VM() *viewmodel.FormatVM {
 }
 
 func (t *FormatTab) rebuild() {
+	t.rejected = false
+
 	if t.vm == nil {
 		t.box.Objects = []fyne.CanvasObject{t.empty}
 
@@ -382,7 +386,7 @@ func (t *FormatTab) onInputChanged() {
 		return
 	}
 
-	t.rejected = false
+	t.rejected, t.note = false, ""
 	t.vm.SelectInput(t.vm.Inputs[idx].Index)
 	t.syncStagedSize()
 	t.layoutRows()
@@ -401,7 +405,7 @@ func (t *FormatTab) onFormatChanged() {
 		return
 	}
 
-	t.rejected = false
+	t.rejected, t.note = false, ""
 
 	if err := t.vm.SelectFormat(t.vm.Formats[idx].FourCC); err != nil {
 		t.status.SetText(err.Error())
@@ -431,7 +435,7 @@ func (t *FormatTab) stageSize(w, h uint32) {
 		return
 	}
 
-	t.rejected = false
+	t.rejected, t.note = false, ""
 
 	t.syncStagedSize()
 	t.loadIntervals()
@@ -489,6 +493,8 @@ func (t *FormatTab) onFPSEntry(s string) {
 
 	// The field only exists for ranges: keep the value inside them.
 	if hasRange(t.caps) && t.vm.FitInterval(t.caps) {
+		t.note = fmt.Sprintf("%s is not supported; using %s.",
+			viewmodel.FPSLabel(iv), viewmodel.FPSLabel(*t.vm.Staged().Interval))
 		t.refresh()
 		t.syncFPSSelection()
 	}
@@ -530,7 +536,7 @@ func (t *FormatTab) stageInterval(iv domain.FrameInterval) {
 		return
 	}
 
-	t.rejected = false
+	t.rejected, t.note = false, ""
 
 	t.refresh()
 	t.syncFPSSelection()
@@ -686,7 +692,7 @@ func (t *FormatTab) onApply() {
 				t.onRevert()
 			}
 
-			t.status.SetText("Applied.")
+			t.status.SetText(t.noted("Applied."))
 		})
 	}()
 }
@@ -697,6 +703,8 @@ func (t *FormatTab) onRevert() {
 	}
 
 	t.rejected = false
+
+	t.note = ""
 
 	// Revert discards typed text too.
 	for _, e := range []*commitEntry{t.wEntry, t.hEntry, t.fpsEntry} {
@@ -854,13 +862,22 @@ func (t *FormatTab) refresh() {
 		text = applyingText
 	}
 
-	t.status.SetText(text)
+	t.status.SetText(t.noted(text))
 	t.current.SetText("Current: " + captureDesc(t.vm.Active))
 	t.updateButtons()
 
 	if t.OnDirty != nil {
 		t.OnDirty()
 	}
+}
+
+// noted appends the note about a changed rate to a status line.
+func (t *FormatTab) noted(status string) string {
+	if t.note == "" {
+		return status
+	}
+
+	return status + "\n" + t.note
 }
 
 func hasRange(caps []domain.IntervalCap) bool {
