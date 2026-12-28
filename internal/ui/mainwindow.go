@@ -246,7 +246,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.saveBtn.OnTapped = func() {
 		m.clearMessage()
 		m.updateFooter()
-		m.afterWrites(m.actions.save)
+		m.actions.save()
 	}
 
 	m.win.SetCloseIntercept(m.onClose)
@@ -479,8 +479,8 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.showAccess()
 
 	// An apply may have finished without its event reaching the window.
-	if m.profileName == "" && m.selected != "" {
-		m.profileName = m.app.CurrentProfile(m.selected)
+	if m.selected != "" {
+		m.showCurrentProfile()
 	}
 
 	m.refreshProfiles()
@@ -1144,17 +1144,6 @@ func (m *MainWindow) unsettledWrites() int {
 	}
 
 	return m.coalescer.UnsettledCount()
-}
-
-// afterWrites is flushThen, doing nothing if the device or the profile was
-// switched meanwhile.
-func (m *MainWindow) afterWrites(fn func()) {
-	c, name := m.coalescer, m.profileName
-	m.flushThen(func() {
-		if c == m.coalescer && name == m.profileName {
-			fn()
-		}
-	})
 }
 
 // flushThen runs fn once the writes made so far have reached the device, so

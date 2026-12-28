@@ -116,9 +116,13 @@ type App struct {
 	// current is the profile last applied or chosen, per device. It lives
 	// here so that a window created later still learns of it.
 	current map[string]string
-	stopCh  chan struct{}
-	stopOne sync.Once
-	wg      sync.WaitGroup
+	// picks, line and applying order applies and saves (see queue.go).
+	picks    map[string]uint64
+	line     map[string]chan struct{}
+	applying map[string]int
+	stopCh   chan struct{}
+	stopOne  sync.Once
+	wg       sync.WaitGroup
 }
 
 type devEntry struct {
@@ -179,6 +183,9 @@ func New(opts Options) (*App, error) {
 		refreshLocks:   map[string]*sync.Mutex{},
 		notify:         map[string]time.Time{},
 		current:        map[string]string{},
+		picks:          map[string]uint64{},
+		line:           map[string]chan struct{}{},
+		applying:       map[string]int{},
 		notifyCooldown: DefaultNotifyCooldown,
 		nudge:          make(chan struct{}, 1),
 		lastViews:      map[string]DeviceView{},
@@ -633,6 +640,15 @@ func (a *App) NudgeStatusMonitor() {
 // ApplyProfile applies one stored profile to its device in an exclusive
 // mutation and publishes ApplyFinished.
 func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
+	return a.BeginApply(key, name)()
+}
+
+func (a *App) applyInTurn(t applyTicket, key, name string) (profile.ApplyResult, error) {
+	leave := sync.OnceFunc(t.leave)
+	defer leave()
+
+	t.wait()
+
 	p, err := a.opts.Profiles.Load(key, name)
 	if err != nil {
 		return profile.ApplyResult{}, err
@@ -648,7 +664,9 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 	res.Profile = name
 
 	a.noteCaptureOutcome(key, res.Capture)
-	a.noteApplied(res)
+	a.noteApplied(res, t.picks)
+	// Whoever hears of the outcome must not find the apply still running.
+	leave()
 
 	a.bus.Publish(ApplyFinished{Key: key, Result: res, Notify: a.issuesNotifiable(res)})
 	a.refreshSnapshots(key)
@@ -667,6 +685,13 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
+	t := a.reserveApply(key)
+
+	leave := sync.OnceFunc(t.leave)
+	defer leave()
+
+	t.wait()
+
 	sess, err := a.sessionFor(key)
 	if err != nil {
 		return
@@ -674,6 +699,8 @@ func (a *App) applyDefaultProfile(key, cause string) {
 
 	p, err := a.opts.Profiles.Load(key, name)
 	if err != nil {
+		leave()
+
 		a.log.Warn("default profile unreadable", "device", key, "profile", name, "err", err)
 		a.publishAutomatic(unloadedResult(key, name, err))
 
@@ -684,7 +711,8 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	res.Profile = a.ListedName(key, name)
 
 	a.noteCaptureOutcome(key, res.Capture)
-	a.noteApplied(res)
+	a.noteApplied(res, t.picks)
+	leave()
 
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
@@ -732,12 +760,17 @@ func (a *App) SetCurrentProfile(key, name string) {
 	defer a.mu.Unlock()
 
 	a.current[key] = name
+	a.picks[key]++
 }
 
-// noteApplied records an apply that reached the device.
-func (a *App) noteApplied(res profile.ApplyResult) {
-	if res.Status != profile.StatusTotalFailure {
-		a.SetCurrentProfile(res.Key, res.Profile)
+// noteApplied records an apply that reached the device, unless a profile was
+// chosen since the apply was asked for.
+func (a *App) noteApplied(res profile.ApplyResult, picks uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if res.Status != profile.StatusTotalFailure && a.picks[res.Key] == picks {
+		a.current[res.Key] = res.Profile
 	}
 }
 
@@ -770,6 +803,10 @@ func (a *App) notifyAllowed(key string) bool {
 // one. Save fails when the device is gone or none of the controls can be
 // read.
 func (a *App) SaveProfile(key, name string) (unread []string, err error) {
+	return a.BeginSave(key, name)()
+}
+
+func (a *App) saveEffective(key, name string) (unread []string, err error) {
 	sess, identity, err := a.entryFor(key)
 	if err != nil {
 		return nil, err

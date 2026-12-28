@@ -18,10 +18,9 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 	selected := ev.Key == m.selected
 	message := applyMessage(res)
 
-	if selected && res.Status != profile.StatusTotalFailure {
-		m.profileName = res.Profile
-		m.syncProfileSelector()
-		m.updateDefaultMark()
+	if selected {
+		// The app knows whether a later pick outranks this outcome.
+		m.showCurrentProfile()
 	}
 
 	switch {

@@ -1,0 +1,150 @@
+package ui
+
+import (
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+)
+
+// threeProfiles stores P1..P3, which set the brightness to 61..63.
+func threeProfiles(t *testing.T) *controlRig {
+	t.Helper()
+
+	r := newControlRig(t, rigCamera("Cam A"))
+	for i, name := range []string{"P1", "P2", "P3"} {
+		r.save(r.m.selected, brightProfile(name, int64(61+i)))
+	}
+
+	r.m.refreshProfiles()
+	r.until("listed", func() bool { return len(r.m.profileSel.Options) == 3 })
+
+	return r
+}
+
+func TestEarlierApplyDoesNotUndoALaterPick(t *testing.T) {
+	r := threeProfiles(t)
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.profileSel.SetSelected("P2")
+
+	if got := r.m.profileState.Text; got != "Applying…" {
+		t.Errorf("state line %q while applying", got)
+	}
+
+	release()
+	r.watch("both applies finish", func() {
+		if r.m.profileSel.Selected != "P2" {
+			t.Fatalf("selector went back to %q", r.m.profileSel.Selected)
+		}
+	}, func() bool { return r.m.profileState.Text == "Profile matches device" })
+
+	if got := r.a.CurrentProfile(r.m.selected); got != "P2" || r.cams[0].value(idBright) != 62 {
+		t.Fatalf("current %q, device %d", got, r.cams[0].value(idBright))
+	}
+}
+
+func TestQuickPicksEndAtTheLastOne(t *testing.T) {
+	r := threeProfiles(t)
+	c := r.cams[0]
+	first, second := make(chan struct{}), make(chan struct{})
+	gate := func(g chan struct{}) {
+		c.mu.Lock()
+		c.gate = g
+		c.mu.Unlock()
+	}
+	right := func() { r.m.profileSel.TypedKey(&fyne.KeyEvent{Name: fyne.KeyRight}) }
+
+	gate(first)
+	right()
+	r.until("P1 writes", func() bool { return c.writes(idBright) == 1 })
+	right()
+	r.drain(50 * time.Millisecond)
+	gate(second)
+	close(first)
+	r.until("P2 writes", func() bool { return c.writes(idBright) == 2 })
+	r.drain(50 * time.Millisecond)
+	// The third press steps on from the pick, not from the finished apply.
+	right()
+	gate(nil)
+	close(second)
+	r.until("the last pick is applied", func() bool { return r.m.profileState.Text == "Profile matches device" })
+	r.drain(300 * time.Millisecond)
+
+	if got := r.m.profileSel.Selected; got != "P3" || c.value(idBright) != 63 {
+		t.Fatalf("selector %q, device %d", got, c.value(idBright))
+	}
+}
+
+func TestSaveWaitsForAppliesAndKeepsItsTarget(t *testing.T) {
+	r := threeProfiles(t)
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.profileSel.SetSelected("P2")
+	r.m.saveBtn.OnTapped()
+	// A pick made after Save must not change what Save reads or writes.
+	r.m.profileSel.SetSelected("P3")
+	r.drain(50 * time.Millisecond)
+	release()
+	r.until("saved and applied", func() bool {
+		return r.cams[0].value(idBright) == 63 && footerHas(r, `"P2"`, `"P3"`) && r.m.profileState.Text == "Profile matches device"
+	})
+	r.drain(300 * time.Millisecond)
+
+	for i, name := range []string{"P1", "P2", "P3"} {
+		if got := r.storedBrightness(name); got != int64(61+i) {
+			t.Errorf("%s stores %d", name, got)
+		}
+	}
+
+	if got := r.m.profileSel.Selected; got != "P3" {
+		t.Errorf("selector %q", got)
+	}
+}
+
+func TestSaveAsDuringApplyStoresTheAppliedState(t *testing.T) {
+	r := threeProfiles(t)
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.profileSel.SetSelected("P2")
+	r.saveAsName("New")
+	r.drain(100 * time.Millisecond)
+
+	if r.a.ProfileExists(r.m.selected, "New") {
+		t.Fatal("saved before the apply finished")
+	}
+
+	release()
+	r.until("saved", func() bool { return r.shows("New") })
+
+	r.drain(200 * time.Millisecond)
+
+	if got := r.storedBrightness("New"); got != 62 || r.m.profileSel.Selected != "New" {
+		t.Fatalf("stored %d, selector %q", got, r.m.profileSel.Selected)
+	}
+}
+
+func TestRenameDuringApplyKeepsTheSelection(t *testing.T) {
+	r := threeProfiles(t)
+	key := r.m.selected
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.actions.rename()
+	dialogEntry(t, r.m).SetText("Work")
+	tapButton(t, r.m, "Rename")
+	r.until("renamed", func() bool { return r.shows("Work") })
+	release()
+	r.drain(400 * time.Millisecond)
+
+	if got := r.m.profileSel.Selected; got != "Work" || r.a.CurrentProfile(key) != "Work" {
+		t.Fatalf("selector %q, current %q", got, r.a.CurrentProfile(key))
+	}
+}

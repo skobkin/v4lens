@@ -205,6 +205,13 @@ func (m *MainWindow) syncProfileSelector() {
 	m.profileSel.Refresh()
 }
 
+// showCurrentProfile takes over the app's current profile of the device.
+func (m *MainWindow) showCurrentProfile() {
+	m.profileName = m.app.CurrentProfile(m.selected)
+	m.syncProfileSelector()
+	m.updateDefaultMark()
+}
+
 // setProfile selects a profile of the selected device without applying it.
 func (m *MainWindow) setProfile(name string) {
 	m.profileName = name

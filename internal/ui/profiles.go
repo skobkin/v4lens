@@ -21,8 +21,8 @@ type profileActions struct {
 	m *MainWindow
 }
 
-// save stores the device's EFFECTIVE read-back state into the selected
-// profile (or asks for a name first when none is selected).
+// save stores the device's EFFECTIVE read-back state into the profile
+// selected now (or asks for a name first when none is selected).
 func (p *profileActions) save() {
 	key, name := p.m.selected, p.m.profileName
 
@@ -58,10 +58,6 @@ func (p *profileActions) saveAs() {
 
 			m.dispatch(func() {
 				write := func() { p.write(key, name, true) }
-				// The writes of another device were dropped with its context.
-				if key == m.selected {
-					write = func() { m.flushThen(func() { p.write(key, name, true) }) }
-				}
 
 				if !exists {
 					write()
@@ -80,16 +76,32 @@ func (p *profileActions) saveAs() {
 	})
 }
 
-// write saves the effective state as name; choose makes it the selected
-// profile.
+// write saves the effective state as name once the pending writes and applies
+// are done; choose makes it the selected profile, unless another is picked
+// meanwhile.
 func (p *profileActions) write(key, name string, choose bool) {
 	m := p.m
+	picks := m.app.Picks(key)
+	save := m.app.BeginSave(key, name)
 
-	go func() {
-		unread, err := m.app.SaveProfile(key, name)
+	start := func() {
+		go func() {
+			unread, err := save()
 
-		m.dispatch(func() { p.written(key, name, choose, unread, err) })
-	}()
+			m.dispatch(func() {
+				p.written(key, name, choose && m.app.Picks(key) == picks, unread, err)
+			})
+		}()
+	}
+
+	// The writes of another device were dropped with its context.
+	if key != m.selected {
+		start()
+
+		return
+	}
+
+	m.flushThen(start)
 }
 
 func (p *profileActions) written(key, name string, choose bool, unread []string, err error) {
@@ -266,8 +278,12 @@ func (p *profileActions) applyNow(key, name string) {
 	m := p.m
 	p.began()
 
+	apply := m.app.BeginApply(key, name)
+	// The state line says that it is being applied.
+	m.updateFooter()
+
 	go func() {
-		if _, err := m.app.ApplyProfile(key, name); err != nil {
+		if _, err := apply(); err != nil {
 			m.dispatch(func() {
 				m.reportError(key, fmt.Errorf("apply profile %s: %w", quoted(name), err), m.app.Prefs().NotifyApplyIssues)
 			})

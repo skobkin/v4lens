@@ -97,6 +97,8 @@ func (m *MainWindow) updateFooter() {
 		switch diffs := m.profileDiffs(); {
 		case !m.connected:
 			m.profileState.SetText("Camera disconnected")
+		case m.app.Applying(m.selected):
+			m.profileState.SetText("Applying…")
 		case diffs < 0:
 			m.profileState.SetText("Profile state unknown")
 		case diffs == 0:
@@ -115,7 +117,8 @@ func (m *MainWindow) updateFooter() {
 		m.footerMsg.SetText("")
 	}
 
-	if m.connected && m.profileName != "" && m.profileDiffs() > 0 {
+	// Differences from a profile still on its way would mislead.
+	if m.connected && m.profileName != "" && !m.app.Applying(m.selected) && m.profileDiffs() > 0 {
 		m.warnIcon.Show()
 		m.warnText.Show()
 	} else {
