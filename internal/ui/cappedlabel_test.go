@@ -169,3 +169,41 @@ func TestFooterMessagesFitBesideTheWarning(t *testing.T) {
 		t.Fatalf("footer height %v, was %v", got, height)
 	}
 }
+
+func TestFullTextPopupsStayInsideTheWindow(t *testing.T) {
+	f := newUIFixture(t)
+	f.window.fa.Settings().SetTheme(newTheme())
+	m := f.window
+	m.onEvent(f.deviceEventWith(true, domain.StatusPossibleUse, strings.Repeat("firefox, ", 40)))
+	m.win.Resize(fyne.NewSize(defaultWidth, 640))
+	m.setError(strings.Repeat("device or resource busy, ", 12))
+
+	for name, target := range map[string]fyne.Tappable{"footer message": m.footerMsg, "status": m.statusText} {
+		test.Tap(target)
+
+		top := m.win.Canvas().Overlays().Top()
+		if top == nil {
+			t.Fatalf("%s: no popup", name)
+		}
+
+		canvas := m.win.Canvas().Size()
+
+		for _, o := range test.LaidOutObjects(top) {
+			l, ok := o.(*widget.Label)
+			if !ok {
+				continue
+			}
+
+			pos, size := fyne.CurrentApp().Driver().AbsolutePositionForObject(l), l.Size()
+			if pos.X < 0 || pos.Y < 0 || pos.X+size.Width > canvas.Width || pos.Y+size.Height > canvas.Height {
+				t.Errorf("%s: popup text at %v, %v in a window of %v", name, pos, size, canvas)
+			}
+
+			if size.Height < l.MinSize().Height {
+				t.Errorf("%s: text %v high, needs %v", name, size.Height, l.MinSize().Height)
+			}
+		}
+
+		m.win.Canvas().Overlays().Remove(top)
+	}
+}

@@ -93,7 +93,20 @@ func showFullText(o fyne.Widget, text string) {
 
 	popup := widget.NewPopUp(full, c)
 	popup.ShowAtPosition(pos.AddXY(0, o.Size().Height))
+
 	// The height a wrapped text needs is known once it has its width.
-	popup.Resize(fyne.NewSize(statusPopupWidth, popup.MinSize().Height))
-	popup.Resize(fyne.NewSize(statusPopupWidth, popup.MinSize().Height))
+	area := c.Size()
+	width := fyne.Min(statusPopupWidth, area.Width)
+	popup.Resize(fyne.NewSize(width, popup.MinSize().Height))
+	popup.Resize(fyne.NewSize(width, popup.MinSize().Height))
+
+	// Below the cut text, or above it where there is no room, as in the footer.
+	height := popup.MinSize().Height
+
+	y := pos.Y + o.Size().Height
+	if y+height > area.Height {
+		y = fyne.Max(pos.Y-height, 0)
+	}
+
+	popup.Move(fyne.NewPos(fyne.Max(fyne.Min(pos.X, area.Width-width), 0), y))
 }
