@@ -1199,26 +1199,24 @@ func (m *MainWindow) unsettledWrites() int {
 	return m.coalescer.UnsettledCount()
 }
 
-// flushThen runs fn once the writes made so far have reached the device, so
-// that fn reads their outcome.
-func (m *MainWindow) flushThen(fn func()) {
-	c := m.coalescer
+// pendingWrites follows the writes made so far: nil when there are none, else
+// a channel that tells once how they ended.
+func (m *MainWindow) pendingWrites() <-chan error {
 	if m.unsettledWrites() == 0 {
-		fn()
-
-		return
+		return nil
 	}
+
+	flush := m.coalescer.Flusher()
+	done := make(chan error, 1)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), saveWaitTimeout)
 		defer cancel()
 
-		if err := c.Flush(ctx); err != nil {
-			m.log.Warn("saving before the pending writes finished", "err", err)
-		}
-
-		m.dispatch(fn)
+		done <- flush(ctx)
 	}()
+
+	return done
 }
 
 // saveWaitTimeout bounds how long Save waits for pending writes.

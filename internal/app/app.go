@@ -803,7 +803,9 @@ func (a *App) notifyAllowed(key string) bool {
 // one. Save fails when the device is gone or none of the controls can be
 // read.
 func (a *App) SaveProfile(key, name string) (unread []string, err error) {
-	return a.BeginSave(key, name)()
+	run, _ := a.BeginSave(key, name)
+
+	return run()
 }
 
 func (a *App) saveEffective(key, name string) (unread []string, err error) {

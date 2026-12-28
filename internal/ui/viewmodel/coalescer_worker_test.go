@@ -320,3 +320,45 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestFlushTellsDroppedFromDone(t *testing.T) {
+	d := newGatedDevice()
+	c := NewCoalescer(d.write, nil, time.Hour, nil)
+	defer c.Stop()
+
+	c.Commit(1, intValue(1, 1))
+	d.next(t)
+
+	// Only the running write is pending, and it gets through.
+	landing := c.Flusher()
+	c.Reset()
+	d.release <- struct{}{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if err := landing(ctx); err != nil {
+		t.Fatalf("a write that landed: %v", err)
+	}
+
+	c.Commit(1, intValue(1, 2))
+	d.next(t)
+	c.Commit(1, intValue(1, 3))
+
+	waiting := c.Flusher()
+	c.Reset()
+	d.release <- struct{}{}
+
+	if err := waiting(ctx); !errors.Is(err, ErrDropped) {
+		t.Fatalf("a waiting write that was dropped: %v", err)
+	}
+
+	// A reset with nothing waiting drops nothing.
+	flush(t, c)
+	idle := c.Flusher()
+	c.Reset()
+
+	if err := idle(ctx); err != nil {
+		t.Fatalf("nothing pending: %v", err)
+	}
+}

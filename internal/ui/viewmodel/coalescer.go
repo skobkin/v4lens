@@ -33,6 +33,10 @@ const PressQueueSize = 32
 // ErrPressQueueFull is returned for a press that was dropped.
 var ErrPressQueueFull = errors.New("too many presses are waiting for the device")
 
+// ErrDropped is returned by Flush when a write it waited for was discarded
+// before it reached the device.
+var ErrDropped = errors.New("a waiting write was discarded")
+
 // queuedWrite is one write waiting for, or held by, the worker.
 type queuedWrite struct {
 	id    uint32
@@ -41,6 +45,8 @@ type queuedWrite struct {
 	press bool
 	// gen is the generation the write belongs to once the worker holds it.
 	gen uint64
+	// lost marks a write cancelled before it reached the device.
+	lost bool
 }
 
 // offer is a throttled value waiting for its period to end.
@@ -68,6 +74,8 @@ type Coalescer struct {
 	queue  []queuedWrite
 	offers map[uint32]*offer
 	active *queuedWrite
+	// drops counts the times waiting writes were discarded.
+	drops uint64
 	// gen is bumped by Reset and Stop; ctx covers the current generation.
 	gen     uint64
 	ctx     context.Context //nolint:containedctx // canceled and replaced by Reset
@@ -307,6 +315,8 @@ func (c *Coalescer) step() bool {
 	c.active = nil
 	c.quiet = nil
 	current := w.gen == c.gen
+	w.lost = !current && err != nil
+	c.changedLocked()
 	c.mu.Unlock()
 
 	// A Reset may still come before the result is used. The write did land
@@ -418,6 +428,7 @@ func (c *Coalescer) Drop(match func(id uint32) bool) {
 		return
 	}
 
+	c.drops++
 	c.needIdle = true
 	c.quiet = nil
 	c.changedLocked()
@@ -480,22 +491,52 @@ func (c *Coalescer) UnsettledCount() int {
 	return presses + len(ids)
 }
 
-// Flush waits until every write is done or dropped (or ctx is done).
+// Flush waits until every write is done, ctx is done, or one of them is
+// discarded (ErrDropped).
 func (c *Coalescer) Flush(ctx context.Context) error {
-	for {
-		c.mu.Lock()
-		settled := !c.busyLocked()
-		changed := c.changed
-		c.mu.Unlock()
+	return c.Flusher()(ctx)
+}
 
-		if settled {
-			return nil
-		}
+// Flusher returns a Flush that answers for the writes pending now, even if a
+// Reset or Stop comes before it is run.
+func (c *Coalescer) Flusher() func(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			return ctx.Err()
+	drops := c.drops
+
+	var running *queuedWrite
+	if c.active != nil && c.active.gen == c.gen {
+		running = c.active
+	}
+
+	return func(ctx context.Context) error {
+		for {
+			c.mu.Lock()
+
+			if c.active != nil && c.active.gen == c.gen {
+				running = c.active
+			}
+
+			// A cancelled write may still reach the device: wait to see.
+			held := running != nil && c.active == running
+			dropped := c.drops != drops || (!held && running != nil && running.lost)
+			settled := !held && !c.busyLocked()
+			changed := c.changed
+			c.mu.Unlock()
+
+			switch {
+			case dropped:
+				return ErrDropped
+			case settled:
+				return nil
+			}
+
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }
@@ -537,6 +578,10 @@ func (c *Coalescer) Stop() {
 }
 
 func (c *Coalescer) dropLocked() {
+	if len(c.queue)+len(c.offers) > 0 {
+		c.drops++
+	}
+
 	c.gen++
 	c.quiet = nil
 	c.cancel()

@@ -79,15 +79,25 @@ func (a *App) BeginApply(key, name string) (run func() (profile.ApplyResult, err
 	return func() (profile.ApplyResult, error) { return a.applyInTurn(t, key, name) }
 }
 
-// BeginSave queues a SaveProfile; run performs it and must be called.
-func (a *App) BeginSave(key, name string) (run func() (unread []string, err error)) {
+// BeginSave queues a SaveProfile. Exactly one of run, which performs it, and
+// cancel, which gives up its place, must be called.
+func (a *App) BeginSave(key, name string) (run func() (unread []string, err error), cancel func()) {
 	wait, leave := a.reserve(key)
 
-	return func() ([]string, error) {
+	run = func() ([]string, error) {
 		defer leave()
 
 		wait()
 
 		return a.saveEffective(key, name)
 	}
+	// Those behind still wait for those ahead.
+	cancel = func() {
+		go func() {
+			wait()
+			leave()
+		}()
+	}
+
+	return run, cancel
 }

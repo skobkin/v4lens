@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/profile"
+	"git.skobk.in/skobkin/v4lens/internal/ui/viewmodel"
 )
 
 // profileActions implements the profile operations behind the context bar
@@ -32,7 +33,7 @@ func (p *profileActions) save() {
 	case name == "":
 		p.saveAs()
 	default:
-		p.write(key, name, false)
+		p.write(key, name, false, p.m.pendingWrites())
 	}
 }
 
@@ -52,12 +53,15 @@ func (p *profileActions) saveAs() {
 		return
 	}
 
+	// The writes to be saved are those made before the dialog.
+	pending := m.pendingWrites()
+
 	p.askName("Save profile as…", "Save", "", "", func(name string) {
 		m.files(func() {
 			exists := m.app.SaveReplaces(key, name)
 
 			m.dispatch(func() {
-				write := func() { p.write(key, name, true) }
+				write := func() { p.write(key, name, true, pending) }
 
 				if !exists {
 					write()
@@ -76,34 +80,58 @@ func (p *profileActions) saveAs() {
 	})
 }
 
-// write saves the effective state as name once the pending writes and applies
-// are done; choose makes it the selected profile, unless another is picked
-// meanwhile.
-func (p *profileActions) write(key, name string, choose bool) {
+// write saves the effective state as name once the pending writes and the
+// applies before it are done; choose makes it the selected profile, unless
+// another is picked meanwhile. Nothing is saved if a pending write is dropped.
+func (p *profileActions) write(key, name string, choose bool, pending <-chan error) {
 	m := p.m
 	picks := m.app.Picks(key)
-	save := m.app.BeginSave(key, name)
+	save, cancel := m.app.BeginSave(key, name)
 	end := m.beginWork()
 
-	start := func() {
-		go func() {
-			unread, err := save()
+	go func() {
+		if pending != nil {
+			err := <-pending
+			if errors.Is(err, viewmodel.ErrDropped) {
+				cancel()
+				m.dispatch(func() {
+					p.notSaved(key, name)
+					end()
+				})
 
-			m.dispatch(func() {
-				p.written(key, name, choose && m.app.Picks(key) == picks, unread, err)
-				end()
-			})
-		}()
+				return
+			}
+
+			if err != nil {
+				m.log.Warn("saving before the pending writes finished", "err", err)
+			}
+		}
+
+		unread, err := save()
+
+		m.dispatch(func() {
+			p.written(key, name, choose && m.app.Picks(key) == picks, unread, err)
+			end()
+		})
+	}()
+}
+
+// notSaved tells that the device never got the last change, so that storing
+// its state would have lost it.
+func (p *profileActions) notSaved(key, name string) {
+	m := p.m
+
+	why := "an apply or a layout change discarded it"
+
+	switch {
+	case key != m.selected:
+		why = "another camera was selected"
+	case !m.connected:
+		why = "the camera was disconnected"
 	}
 
-	// The writes of another device were dropped with its context.
-	if key != m.selected {
-		start()
-
-		return
-	}
-
-	m.flushThen(start)
+	message := "Not saved " + quoted(name) + ": the last change did not reach the camera, because " + why + "."
+	m.reportError(key, errors.New(message), true)
 }
 
 func (p *profileActions) written(key, name string, choose bool, unread []string, err error) {
