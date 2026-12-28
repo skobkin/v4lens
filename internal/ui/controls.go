@@ -85,6 +85,9 @@ func RendererKindFor(d domain.ControlDescriptor) RendererKind {
 	}
 }
 
+// noValue stands for a value the device did not give.
+const noValue = "—"
+
 // Hooks routes editor actions to the application (never to the device
 // directly: Fyne callbacks must not perform device I/O synchronously).
 type Hooks struct {
@@ -166,7 +169,9 @@ type baseRenderer struct {
 	object   fyne.CanvasObject
 	editor   fyne.Disableable
 	setValue func(*baseRenderer, domain.ControlValue)
-	reason   *widget.Label
+	// setMissing shows that there is no value.
+	setMissing func()
+	reason     *widget.Label
 }
 
 func (r *baseRenderer) ID() uint32 {
@@ -237,8 +242,13 @@ func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
 
 // render pushes the current value into the widgets.
 func (r *baseRenderer) render() {
-	if r.has && r.setValue != nil {
+	switch {
+	case r.has && r.setValue != nil:
 		r.setValue(r, r.value)
+	case !r.has && r.setMissing != nil:
+		defer r.guard()()
+
+		r.setMissing()
 	}
 }
 
@@ -293,6 +303,7 @@ func buildReadOnly(r *baseRenderer) fyne.CanvasObject {
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		val.SetText(v.String())
 	}
+	r.setMissing = func() { val.SetText(noValue) }
 
 	return withReason(r, val)
 }
@@ -303,7 +314,13 @@ func buildBoolean(r *baseRenderer) fyne.CanvasObject {
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
 
-		c.SetChecked(v.Bool)
+		c.Partial, c.Text = false, ""
+		c.Checked = v.Bool
+		c.Refresh()
+	}
+	r.setMissing = func() {
+		c.Partial, c.Text = true, noValue
+		c.Refresh()
 	}
 
 	c.OnChanged = func(on bool) {
@@ -341,6 +358,12 @@ func buildMenu(r *baseRenderer) fyne.CanvasObject {
 				return
 			}
 		}
+
+		r.setMissing()
+	}
+	r.setMissing = func() {
+		sel.Selected, sel.PlaceHolder = "", noValue
+		sel.Refresh()
 	}
 
 	sel.OnChanged = func(label string) {
@@ -388,8 +411,10 @@ func buildString(r *baseRenderer) fyne.CanvasObject {
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
 
+		entry.SetPlaceHolder("value; Enter to apply")
 		entry.show(v.Str)
 	}
+	r.setMissing = func() { showMissing(entry) }
 
 	return withReason(r, entry)
 }
@@ -423,8 +448,10 @@ func buildBitmask(r *baseRenderer) fyne.CanvasObject {
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
 
+		entry.SetPlaceHolder("0x00000000; Enter to apply")
 		show(v.Int)
 	}
+	r.setMissing = func() { showMissing(entry) }
 
 	return withReason(r, entry)
 }
@@ -486,6 +513,11 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 		slider.Value = float64(v.Int)
 		slider.Refresh()
 		setEntry(v.Int)
+	}
+	r.setMissing = func() {
+		slider.Value = slider.Min
+		slider.Refresh()
+		showMissing(entry)
 	}
 
 	slider.OnChanged = func(f float64) {
@@ -561,8 +593,15 @@ func buildIntegerEntry(r *baseRenderer) fyne.CanvasObject {
 
 		show(v.Int)
 	}
+	r.setMissing = func() { showMissing(entry) }
 
 	return withReason(r, entry)
+}
+
+// showMissing empties an entry, leaving the dash as its placeholder.
+func showMissing(e *commitEntry) {
+	e.SetPlaceHolder(noValue)
+	e.show("")
 }
 
 // disableGroup forwards enable/disable state to several widgets — used
