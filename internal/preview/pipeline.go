@@ -542,6 +542,14 @@ func (p *Pipeline) renderLoop(gen int, stop chan struct{}) {
 func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 	func(context.Context, domain.CaptureConfig) error, bool, error,
 ) {
+	return p.suspend(ctx, key, true)
+}
+
+// suspend implements SuspendForReconfigure; a failed preview is claimed, and so
+// restarted by the resume, only with failedToo.
+func (p *Pipeline) suspend(ctx context.Context, key string, failedToo bool) (
+	func(context.Context, domain.CaptureConfig) error, bool, error,
+) {
 	if key != p.key {
 		return nil, false, nil
 	}
@@ -552,7 +560,7 @@ func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 
 	failed := p.state == StateUnsupported || p.state == StateBusy || p.state == StateError
 
-	if !failed && (!p.active || p.stream == nil) {
+	if (failed && !failedToo) || (!failed && (!p.active || p.stream == nil)) {
 		p.mu.Unlock()
 
 		return nil, false, nil

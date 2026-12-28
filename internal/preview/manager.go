@@ -170,6 +170,28 @@ func (m *Manager) StopAll() {
 func (m *Manager) SuspendForReconfigure(ctx context.Context, key string) (
 	func(context.Context, domain.CaptureConfig) error, bool, error,
 ) {
+	return m.suspend(ctx, key, true)
+}
+
+// RunningOnly is the manager as the stream owner for applies nobody asked for:
+// it leaves a failed preview alone, since that one is restarted by hand only.
+func (m *Manager) RunningOnly() RunningOwner {
+	return RunningOwner{m}
+}
+
+// RunningOwner suspends previews that are running or opening.
+type RunningOwner struct{ m *Manager }
+
+// SuspendForReconfigure implements profile.StreamOwner.
+func (o RunningOwner) SuspendForReconfigure(ctx context.Context, key string) (
+	func(context.Context, domain.CaptureConfig) error, bool, error,
+) {
+	return o.m.suspend(ctx, key, false)
+}
+
+func (m *Manager) suspend(ctx context.Context, key string, failedToo bool) (
+	func(context.Context, domain.CaptureConfig) error, bool, error,
+) {
 	m.mu.Lock()
 	p := m.pipelines[key]
 	m.mu.Unlock()
@@ -178,5 +200,5 @@ func (m *Manager) SuspendForReconfigure(ctx context.Context, key string) (
 		return nil, false, nil
 	}
 
-	return p.SuspendForReconfigure(ctx, key)
+	return p.suspend(ctx, key, failedToo)
 }

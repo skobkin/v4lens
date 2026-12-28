@@ -116,6 +116,39 @@ func TestSuspendWaitsForOpeningStream(t *testing.T) {
 	}
 }
 
+func TestRunningOnlyOwnerWaitsForAnOpeningStream(t *testing.T) {
+	op := newGatedOpener()
+	defer op.unblock()
+
+	m := NewManager(op.open, nil)
+	defer m.StopAll()
+
+	if err := m.PipelineFor("dev-key").Start(context.Background(), testConfig); err != nil {
+		t.Fatal(err)
+	}
+
+	waitSignal(t, op.entered, "the open")
+
+	done := make(chan suspendResult, 1)
+
+	go func() {
+		resume, owned, err := m.RunningOnly().SuspendForReconfigure(context.Background(), "dev-key")
+		done <- suspendResult{resume, owned, err}
+	}()
+
+	select {
+	case r := <-done:
+		t.Fatalf("suspend returned while the stream was opening: owned=%v err=%v", r.owned, r.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	op.unblock()
+
+	if r := waitSuspend(t, done); !r.owned || r.err != nil {
+		t.Fatalf("suspend: owned=%v err=%v", r.owned, r.err)
+	}
+}
+
 func TestSuspendGivesUpWithContext(t *testing.T) {
 	op := newGatedOpener()
 	p := NewPipeline("dev-key", op.open, nil)
@@ -222,6 +255,11 @@ func TestSuspendOfFailedPreviewResumesWithoutFrozen(t *testing.T) {
 			}
 
 			waitState(t, p, tc.want)
+
+			// Nobody asked for an automatic apply, so it restarts nothing.
+			if _, owned, err := m.RunningOnly().SuspendForReconfigure(context.Background(), "dev-key"); owned || err != nil {
+				t.Fatalf("running only: owned=%v err=%v", owned, err)
+			}
 
 			r := waitSuspend(t, suspendAsync(context.Background(), p))
 			if !r.owned || r.resume == nil || r.err != nil {

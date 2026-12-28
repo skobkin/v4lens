@@ -206,7 +206,7 @@ Unsupported preview FOURCC:
 - do not block controls or profiles;
 - Preview states `Preview unavailable for <FOURCC>`.
 
-A preview that stopped on an error, a busy device or an unsupported format offers `Try again`; pressing `Preview` in the main window does the same. Nothing restarts it automatically, also not when an unplugged camera returns.
+A preview that stopped on an error, a busy device or an unsupported format offers `Try again`; pressing `Preview` in the main window does the same. So does applying a profile or a format by hand. Nothing restarts it automatically, also not when an unplugged camera returns.
 
 ## 9. Tray menu
 

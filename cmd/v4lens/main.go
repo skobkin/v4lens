@@ -163,10 +163,11 @@ func run(executable string, resolveErr error) (restart bool, err error) {
 	}, logger)
 
 	application, err = app.New(app.Options{
-		Config:      config.NewStore(dirs.AppConfigFile()),
-		Profiles:    profile.NewStore(dirs.ProfilesRoot(), logger),
-		Log:         logger,
-		StreamOwner: previews,
+		Config:               config.NewStore(dirs.AppConfigFile()),
+		Profiles:             profile.NewStore(dirs.ProfilesRoot(), logger),
+		Log:                  logger,
+		StreamOwner:          previews,
+		AutomaticStreamOwner: previews.RunningOnly(),
 		OpenBackend: func(identity domain.DeviceIdentity) (device.Handle, error) {
 			ep := identity.CaptureEndpoint()
 

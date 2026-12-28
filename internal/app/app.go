@@ -58,6 +58,9 @@ type Options struct {
 	// StreamOwner coordinates applies with our own preview (nil until the
 	// preview integration exists).
 	StreamOwner profile.StreamOwner
+	// AutomaticStreamOwner does so for applies nobody asked for, which must not
+	// restart a failed preview (nil = StreamOwner).
+	AutomaticStreamOwner profile.StreamOwner
 
 	// Holders resolves the best-effort names of the external processes
 	// that hold a capture node open (production: the /proc scan,
@@ -725,7 +728,7 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
-	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
+	res := a.applier.Apply(context.Background(), sess, key, p, a.automaticOwner())
 	res.Profile = a.ListedName(key, name)
 
 	a.noteCaptureOutcome(key, res.Capture)
@@ -737,6 +740,15 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
 
 	a.publishAutomatic(res)
+}
+
+// automaticOwner is the stream owner for applies nobody asked for.
+func (a *App) automaticOwner() profile.StreamOwner {
+	if a.opts.AutomaticStreamOwner != nil {
+		return a.opts.AutomaticStreamOwner
+	}
+
+	return a.opts.StreamOwner
 }
 
 // unloadedResult is the outcome of an apply whose profile could not be read.
