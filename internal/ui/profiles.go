@@ -1,169 +1,245 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
-	"git.skobk.in/skobkin/v4lens/internal/app"
 	"git.skobk.in/skobkin/v4lens/internal/profile"
 )
 
 // profileActions implements the profile operations behind the context bar
-// and overflow menu: Save (effective state only), Save As, Rename, Set as
-// default, Delete, and the structured partial-apply result dialog.
+// and overflow menu: Save (effective state only), Save As, Rename, Set or
+// clear default, Delete, Apply, and the structured partial-apply result
+// dialog. Device and file work runs off the UI goroutine.
 type profileActions struct {
-	app *app.App
-	win fyne.Window
-	// Lookup returns the selected device key and selected profile name.
-	LookupKey     func() string
-	LookupProfile func() string
-	// OnChange re-renders profile-dependent UI (lists, markers, footer).
-	OnChange func()
-	// Dispatch runs fn on the UI goroutine; nil means fyne.Do.
-	Dispatch func(fn func())
-	// OnApplyError reports an apply that could not run.
-	OnApplyError func(key string, err error)
+	m *MainWindow
 }
 
 // save stores the device's EFFECTIVE read-back state into the selected
 // profile (or asks for a name first when none is selected).
 func (p *profileActions) save() {
-	key := p.LookupKey()
-	if key == "" {
+	key, name := p.m.selected, p.m.profileName
+
+	switch {
+	case key == "" || !p.m.connected:
 		return
-	}
-
-	name := p.LookupProfile()
-
-	if name == "" {
+	case name == "":
 		p.saveAs()
-
-		return
+	default:
+		p.write(key, name, false)
 	}
-
-	if _, err := p.app.SaveProfile(key, name); err != nil {
-		dialog.ShowError(err, p.win)
-
-		return
-	}
-
-	p.changed()
 }
 
 // saveAs prompts for a new profile name and saves the effective state.
 func (p *profileActions) saveAs() {
-	key := p.LookupKey()
-	if key == "" {
+	m := p.m
+
+	key := m.selected
+	if key == "" || !m.connected {
 		return
 	}
 
-	nameEntry := widget.NewEntry()
-	nameEntry.SetPlaceHolder("profile name")
+	p.askName("Save profile as…", "Save", "", "", func(name string) {
+		m.files(func() {
+			exists := m.app.ProfileExists(key, name)
 
-	dialog.NewForm("Save profile as…", "Save", "Cancel",
-		[]*widget.FormItem{widget.NewFormItem("Name", nameEntry)},
-		func(ok bool) {
-			if !ok {
-				return
-			}
+			m.dispatch(func() {
+				write := func() { p.write(key, name, true) }
+				// The writes of another device were dropped with its context.
+				if key == m.selected {
+					write = func() { m.flushThen(func() { p.write(key, name, true) }) }
+				}
 
-			name := sanitizeProfileName(nameEntry.Text)
-			if name == "" {
-				dialog.ShowError(fmt.Errorf("profile name is required"), p.win)
+				if !exists {
+					write()
 
-				return
-			}
+					return
+				}
 
-			if _, err := p.app.SaveProfile(key, name); err != nil {
-				dialog.ShowError(err, p.win)
+				question := "A profile named " + quoted(name) + " already exists. Replace it?"
+				dialog.NewConfirm("Replace profile", question, func(ok bool) {
+					if ok {
+						write()
+					}
+				}, m.win).Show()
+			})
+		})
+	})
+}
 
-				return
-			}
+// write saves the effective state as name; choose makes it the selected
+// profile.
+func (p *profileActions) write(key, name string, choose bool) {
+	m := p.m
 
-			p.changed()
-		},
-		p.win,
-	).Show()
+	go func() {
+		unread, err := m.app.SaveProfile(key, name)
+
+		m.dispatch(func() { p.written(key, name, choose, unread, err) })
+	}()
+}
+
+func (p *profileActions) written(key, name string, choose bool, unread []string, err error) {
+	m := p.m
+
+	if choose && err == nil {
+		if key == m.selected {
+			m.setProfile(name)
+		} else {
+			m.app.SetCurrentProfile(key, name)
+		}
+	}
+
+	m.refreshProfiles()
+
+	if err != nil {
+		m.reportError(key, fmt.Errorf("save profile %s: %w", quoted(name), err), true)
+
+		return
+	}
+
+	message := "Saved " + quoted(name)
+	if len(unread) > 0 {
+		message += "; could not read: " + strings.Join(unread, ", ") + " (any previous values kept)"
+	}
+
+	if key != m.selected {
+		message = m.displayName(key) + ": " + message
+	} else if m.connected {
+		// The modified state compares against what the device reports now.
+		go m.app.Refresh(key)
+	}
+
+	m.lastMsg = message
+	m.updateFooter()
+}
+
+// askName asks for a profile name, starting from initial; problem says why
+// the previous answer was refused.
+func (p *profileActions) askName(title, confirm, initial, problem string, done func(name string)) {
+	m := p.m
+
+	entry := widget.NewEntry()
+	entry.SetPlaceHolder("profile name")
+	entry.Validator = func(s string) error { return m.app.ValidateProfileName(strings.TrimSpace(s)) }
+	entry.SetText(initial)
+
+	items := []*widget.FormItem{widget.NewFormItem("Name", entry)}
+	if problem != "" {
+		items = append(items, widget.NewFormItem("", widget.NewLabel(problem)))
+	}
+
+	dialog.NewForm(title, confirm, "Cancel", items, func(ok bool) {
+		if ok {
+			done(strings.TrimSpace(entry.Text))
+		}
+	}, m.win).Show()
+
+	m.win.Canvas().Focus(entry)
 }
 
 // rename renames the selected profile.
 func (p *profileActions) rename() {
-	key, old := p.LookupKey(), p.LookupProfile()
-
+	key, old := p.m.selected, p.m.profileName
 	if key == "" || old == "" {
 		return
 	}
 
-	nameEntry := widget.NewEntry()
-	nameEntry.SetText(old)
-
-	dialog.NewForm("Rename profile", "Rename", "Cancel",
-		[]*widget.FormItem{widget.NewFormItem("Name", nameEntry)},
-		func(ok bool) {
-			if !ok {
-				return
-			}
-
-			name := sanitizeProfileName(nameEntry.Text)
-			if name == "" || name == old {
-				return
-			}
-
-			if err := p.app.RenameProfile(key, old, name); err != nil {
-				dialog.ShowError(err, p.win)
-
-				return
-			}
-
-			p.changed()
-		},
-		p.win,
-	).Show()
+	p.askRename(key, old, old, "")
 }
 
-// setDefault marks (or clears) the selected profile as this device's
-// default (apply-on-start and reconnect reference it).
+func (p *profileActions) askRename(key, old, typed, problem string) {
+	m := p.m
+
+	p.askName("Rename profile", "Rename", typed, problem, func(name string) {
+		if name == old {
+			return
+		}
+
+		m.files(func() {
+			err := m.app.RenameProfile(key, old, name)
+
+			m.dispatch(func() {
+				switch {
+				case errors.Is(err, profile.ErrExists):
+					p.askRename(key, old, name, "A profile named "+quoted(name)+" already exists.")
+
+					return
+				case err != nil:
+					m.reportError(key, err, true)
+				case key == m.selected && m.profileName == old:
+					m.setProfile(name)
+				}
+
+				m.refreshProfiles()
+			})
+		})
+	})
+}
+
+// setDefault marks the selected profile as this device's default
+// (apply-on-start and reconnect reference it), or clears the mark.
 func (p *profileActions) setDefault() {
-	key, name := p.LookupKey(), p.LookupProfile()
+	m := p.m
 
-	if key == "" {
-		return
-	}
-
-	if err := p.app.SetDefaultProfile(key, name); err != nil {
-		dialog.ShowError(err, p.win)
-
-		return
-	}
-
-	p.changed()
-}
-
-// remove deletes the selected profile after confirmation.
-func (p *profileActions) remove() {
-	key, name := p.LookupKey(), p.LookupProfile()
-
+	key, name := m.selected, m.profileName
 	if key == "" || name == "" {
 		return
 	}
 
-	dialog.NewConfirm("Delete profile", fmt.Sprintf("Delete profile %q?", name), func(ok bool) {
+	m.files(func() {
+		target := name
+		if def := m.app.DefaultProfile(key); def != "" && m.app.ListedName(key, def) == name {
+			target = ""
+		}
+
+		err := m.app.SetDefaultProfile(key, target)
+
+		m.dispatch(func() {
+			if err != nil {
+				m.reportError(key, err, true)
+			}
+
+			m.refreshProfiles()
+		})
+	})
+}
+
+// remove deletes the selected profile after confirmation.
+func (p *profileActions) remove() {
+	m := p.m
+
+	key, name := m.selected, m.profileName
+	if key == "" || name == "" {
+		return
+	}
+
+	dialog.NewConfirm("Delete profile", "Delete profile "+quoted(name)+"?", func(ok bool) {
 		if !ok {
 			return
 		}
 
-		if err := p.app.DeleteProfile(key, name); err != nil {
-			dialog.ShowError(err, p.win)
+		m.files(func() {
+			err := m.app.DeleteProfile(key, name)
 
-			return
-		}
+			m.dispatch(func() {
+				switch {
+				case err != nil:
+					m.reportError(key, err, true)
+				case key == m.selected && m.profileName == name:
+					m.setProfile("")
+				}
 
-		p.changed()
-	}, p.win).Show()
+				m.refreshProfiles()
+			})
+		})
+	}, m.win).Show()
 }
 
 // applyNow applies a profile. The outcome is presented when ApplyFinished
@@ -173,15 +249,12 @@ func (p *profileActions) applyNow(key, name string) {
 		return
 	}
 
-	dispatch := p.Dispatch
-	if dispatch == nil {
-		dispatch = fyne.Do
-	}
+	m := p.m
 
 	go func() {
-		if _, err := p.app.ApplyProfile(key, name); err != nil {
-			dispatch(func() {
-				p.OnApplyError(key, fmt.Errorf("apply profile %s: %w", quoted(name), err))
+		if _, err := m.app.ApplyProfile(key, name); err != nil {
+			m.dispatch(func() {
+				m.reportError(key, fmt.Errorf("apply profile %s: %w", quoted(name), err), m.app.Prefs().NotifyApplyIssues)
 			})
 		}
 	}()
@@ -260,29 +333,4 @@ func applySummary(res profile.ApplyResult) string {
 
 		return "Profile apply failed."
 	}
-}
-
-func (p *profileActions) changed() {
-	if p.OnChange != nil {
-		p.OnChange()
-	}
-}
-
-// sanitizeProfileName normalizes a dialog-entered profile name to the
-// store's file-safe slug space (store slugs again on save; this keeps the
-// displayed name predictable).
-func sanitizeProfileName(s string) string {
-	out := make([]byte, 0, len(s))
-
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-			out = append(out, byte(r)) //nolint:gosec // the accepted set is pure ASCII
-		case r == ' ':
-
-			out = append(out, '-')
-		}
-	}
-
-	return string(out)
 }

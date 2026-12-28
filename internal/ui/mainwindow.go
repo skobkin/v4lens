@@ -228,17 +228,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.win.SetContent(container.NewStack(container.NewBorder(bar, m.footerBar, nil, nil, m.tabs), sink))
 	m.win.Resize(fyne.NewSize(880, 640))
 
-	m.actions = &profileActions{
-		app:           a,
-		win:           m.win,
-		LookupKey:     func() string { return m.selected },
-		LookupProfile: func() string { return m.profileName },
-		OnChange:      m.onProfilesChanged,
-		Dispatch:      m.dispatch,
-		OnApplyError: func(key string, err error) {
-			m.reportError(key, err, m.app.Prefs().NotifyApplyIssues)
-		},
-	}
+	m.actions = &profileActions{m: m}
 
 	m.format.Lookup = func() string { return m.selected }
 	// An exclusive mutation is about to change device state under us: stale
@@ -733,16 +723,6 @@ func holderLabel(d app.DeviceView) string {
 	return d.Status.String() + " · held open by " + d.Holder + " (best-effort)"
 }
 
-// onProfilesChanged follows a profile operation. The device is read again,
-// so the modified state compares against what it reports now.
-func (m *MainWindow) onProfilesChanged() {
-	m.refreshProfiles()
-
-	if key := m.selected; key != "" {
-		go m.app.RefreshControls(key)
-	}
-}
-
 // updateDefaultMark shows the star marker only while the selected profile
 // is the device's default.
 func (m *MainWindow) updateDefaultMark() {
@@ -1120,11 +1100,21 @@ func (m *MainWindow) unsettledWrites() int {
 	return m.coalescer.UnsettledCount()
 }
 
-// afterWrites runs fn once the writes made so far have reached the device, so
-// that fn reads their outcome. It does nothing if the device or the profile
-// was switched meanwhile.
+// afterWrites is flushThen, doing nothing if the device or the profile was
+// switched meanwhile.
 func (m *MainWindow) afterWrites(fn func()) {
 	c, name := m.coalescer, m.profileName
+	m.flushThen(func() {
+		if c == m.coalescer && name == m.profileName {
+			fn()
+		}
+	})
+}
+
+// flushThen runs fn once the writes made so far have reached the device, so
+// that fn reads their outcome.
+func (m *MainWindow) flushThen(fn func()) {
+	c := m.coalescer
 	if m.unsettledWrites() == 0 {
 		fn()
 
@@ -1139,11 +1129,7 @@ func (m *MainWindow) afterWrites(fn func()) {
 			m.log.Warn("saving before the pending writes finished", "err", err)
 		}
 
-		m.dispatch(func() {
-			if c == m.coalescer && name == m.profileName {
-				fn()
-			}
-		})
+		m.dispatch(fn)
 	}()
 }
 
