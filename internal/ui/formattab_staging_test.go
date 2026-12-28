@@ -423,6 +423,7 @@ func TestFormatTabBeforeApplyRunsOnCaller(t *testing.T) {
 
 func TestFormatTabClearWithMessageDropsEverything(t *testing.T) {
 	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60)})
+	r.tab.win = test.NewWindow(r.tab.Object())
 	r.q.expect()
 
 	release := make(chan error)
@@ -723,5 +724,62 @@ func TestFormatTabClearDropsTypedRate(t *testing.T) {
 
 	if got := r.tab.fpsEntry.Text; got != "60" {
 		t.Fatalf("field = %q after Clear", got)
+	}
+}
+
+// Reselecting a device waits for its running apply, so a failure normally
+// lands before that device's snapshot does.
+func TestFormatTabApplyFailureShownOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cleared       bool
+		snapshotFirst bool
+	}{
+		{"result before snapshot, after A-B-A", false, false},
+		{"result before snapshot, after clear", true, false},
+		{"snapshot before result", false, true},
+		{"device still shown", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tab := newStagingTab(t)
+			q := make(dispatchQueue, 4)
+			tab.Dispatch = q.dispatch
+
+			release := make(chan struct{})
+			tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+				<-release
+
+				return cfg, errors.New("boom")
+			}
+
+			active := tab.VM().Active
+
+			tab.formatSel.SetSelected("MJPG")
+			tab.applyBtn.OnTapped()
+
+			switch {
+			case tc.cleared:
+				tab.ClearWithMessage("Loading…")
+			case tc.name != "device still shown":
+				tab.Lookup = func() string { return "b" }
+				tab.SetSnapshot(oneInput, twoFormats, active)
+				tab.Lookup = func() string { return "a" }
+			}
+
+			if tc.snapshotFirst {
+				tab.SetSnapshot(oneInput, twoFormats, active)
+			}
+
+			close(release)
+			q.expect()
+
+			if !tc.snapshotFirst {
+				tab.SetSnapshot(oneInput, twoFormats, active)
+			}
+
+			if n := len(tab.win.Canvas().Overlays().List()); n != 1 {
+				t.Fatalf("error dialogs = %d, want 1", n)
+			}
+		})
 	}
 }

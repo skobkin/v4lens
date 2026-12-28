@@ -537,6 +537,11 @@ func (t *FormatTab) onApply() {
 		t.dispatch(func() {
 			delete(t.applying, key)
 
+			// The failure is news even before the device's snapshot is back.
+			if err != nil && t.lookup() == key {
+				dialog.ShowError(err, t.win)
+			}
+
 			if t.vm == nil {
 				return
 			}
@@ -552,7 +557,6 @@ func (t *FormatTab) onApply() {
 
 			if err != nil {
 				t.status.SetText("Apply failed: " + err.Error())
-				dialog.ShowError(err, t.win)
 
 				return
 			}
