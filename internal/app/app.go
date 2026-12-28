@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,10 +102,15 @@ type App struct {
 
 	mu      sync.Mutex
 	devices map[string]*devEntry
-	notify  map[string]time.Time
-	stopCh  chan struct{}
-	stopOne sync.Once
-	wg      sync.WaitGroup
+	// openFailed (by device key) and unclassified (from the scanner) are
+	// the two sources of Inaccessible.
+	openFailed       map[string]InaccessibleCamera
+	unclassified     []InaccessibleCamera
+	lastInaccessible []InaccessibleCamera
+	notify           map[string]time.Time
+	stopCh           chan struct{}
+	stopOne          sync.Once
+	wg               sync.WaitGroup
 }
 
 type devEntry struct {
@@ -157,6 +164,7 @@ func New(opts Options) (*App, error) {
 		prefs:          prefs,
 		applier:        profile.NewApplier(opts.Log),
 		devices:        map[string]*devEntry{},
+		openFailed:     map[string]InaccessibleCamera{},
 		refreshLocks:   map[string]*sync.Mutex{},
 		notify:         map[string]time.Time{},
 		notifyCooldown: DefaultNotifyCooldown,
@@ -251,17 +259,77 @@ func (a *App) Stop() {
 	}
 }
 
+// appear opens an arriving device. A failed open is asked for again, as the
+// same kind of event, so the startup or reconnect rule applies on success.
+func (a *App) appear(ev device.DeviceEvent) bool {
+	if a.deviceAppeared(ev.Identity) {
+		return true
+	}
+
+	a.mu.Lock()
+	_, failed := a.openFailed[ev.Identity.Key]
+	a.mu.Unlock()
+
+	if failed && a.scanner != nil {
+		a.scanner.Retry(ev)
+	}
+
+	return false
+}
+
+// accessChanged takes over the scanner's list of cameras it may not open.
+func (a *App) accessChanged() {
+	if a.scanner == nil {
+		return
+	}
+
+	var cameras []InaccessibleCamera
+
+	for _, n := range a.scanner.Inaccessible() {
+		cameras = append(cameras, InaccessibleCamera{Name: n.Name, Node: n.Node, Reason: n.Err.Error()})
+	}
+
+	a.mu.Lock()
+	a.unclassified = cameras
+	a.mu.Unlock()
+
+	a.publishDevices(false)
+}
+
+// Inaccessible returns the cameras found but not usable, ordered by node.
+func (a *App) Inaccessible() []InaccessibleCamera {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.inaccessibleLocked()
+}
+
+func (a *App) inaccessibleLocked() []InaccessibleCamera {
+	out := slices.Clone(a.unclassified)
+
+	for _, c := range a.openFailed {
+		out = append(out, c)
+	}
+
+	slices.SortFunc(out, func(x, y InaccessibleCamera) int { return strings.Compare(x.Node, y.Node) })
+
+	return out
+}
+
 func (a *App) onScanEvent(ev device.DeviceEvent) {
 	switch ev.Kind {
+	case device.DeviceAccessChanged:
+		a.accessChanged()
+
 	case device.DeviceAddedInitial:
-		if a.deviceAppeared(ev.Identity) && a.Prefs().ApplyOnStart {
+		if a.appear(ev) && a.Prefs().ApplyOnStart {
 			a.applyDefaultProfile(ev.Identity.Key, "apply-on-start")
 		}
 
 	case device.DeviceReconnected:
 		// Genuine reconnect: exactly one identity-matched default-profile
 		// attempt, regardless of the apply-on-start preference.
-		if a.deviceAppeared(ev.Identity) {
+		if a.appear(ev) {
 			a.applyDefaultProfile(ev.Identity.Key, "reconnect")
 		}
 
@@ -295,7 +363,16 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 
 	h, err := a.opts.OpenBackend(identity)
 	if err != nil {
-		a.log.Warn("backend open failed", "device", key, "node", ep.Node, "err", err)
+		a.mu.Lock()
+		_, repeated := a.openFailed[key]
+		a.openFailed[key] = InaccessibleCamera{Name: identity.DisplayName, Node: ep.Node, Reason: err.Error()}
+		a.mu.Unlock()
+
+		if !repeated {
+			a.log.Warn("backend open failed", "device", key, "node", ep.Node, "err", err)
+		}
+
+		a.publishDevices(false)
 
 		return false
 	}
@@ -304,6 +381,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 
 	a.mu.Lock()
 	a.devices[key] = e
+	delete(a.openFailed, key)
 	a.mu.Unlock()
 
 	a.log.Info("device connected", "device", key, "node", h.Node())
@@ -319,8 +397,11 @@ func (a *App) deviceDisappeared(key string) {
 
 	e, ok := a.devices[key]
 
+	delete(a.openFailed, key)
+
 	if !ok || e.sess == nil {
 		a.mu.Unlock()
+		a.publishDevices(false) // it may only have been inaccessible
 
 		return
 	}
@@ -357,6 +438,12 @@ func (a *App) publishDevices(force bool) {
 	views := make([]DeviceView, 0, len(a.devices))
 	dirty := len(a.devices) != len(a.lastViews)
 
+	inaccessible := a.inaccessibleLocked()
+	if !slices.Equal(inaccessible, a.lastInaccessible) {
+		a.lastInaccessible = inaccessible
+		dirty = true
+	}
+
 	for _, e := range a.devices {
 		v := deviceViewOf(e, streaming)
 		views = append(views, v)
@@ -392,7 +479,7 @@ func (a *App) publishDevices(force bool) {
 	a.published = time.Now()
 	a.mu.Unlock()
 
-	a.bus.Publish(DevicesChanged{Devices: views})
+	a.bus.Publish(DevicesChanged{Devices: views, Inaccessible: inaccessible})
 }
 
 // lastPublished reports when a DevicesChanged last went out on the bus.

@@ -21,6 +21,16 @@ type Event interface {
 // DevicesChanged announces the current device list and their states.
 type DevicesChanged struct {
 	Devices []DeviceView
+	// Inaccessible lists cameras that were found but could not be opened.
+	Inaccessible []InaccessibleCamera
+}
+
+// InaccessibleCamera is a camera that is present but cannot be used, most
+// often for lack of permission on its node.
+type InaccessibleCamera struct {
+	Name   string
+	Node   string
+	Reason string
 }
 
 // ControlsSnapshot carries the full control tree plus current values for

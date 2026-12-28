@@ -1,6 +1,8 @@
 package device
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -46,15 +48,44 @@ func DefaultRoots(classify NodeClassifier) Roots {
 	}
 }
 
+// InaccessibleNode is a camera found in sysfs whose node may not be opened.
+type InaccessibleNode struct {
+	Name string
+	Node string
+	Err  error
+}
+
+// reportFunc receives one discovery problem in slog form.
+type reportFunc func(msg string, args ...any)
+
 // Discover enumerates physical devices sysfs-first (the source of truth),
 // cross-checks node existence in /dev, classifies nodes via QUERYCAP and
 // resolves one stable identity per physical device. It never issues S_INPUT
 // and never keeps device fds open.
 func Discover(roots Roots, log *slog.Logger) ([]domain.DeviceIdentity, error) {
+	identities, _, err := discover(roots, log.Warn)
+
+	return identities, err
+}
+
+// discover is Discover that also returns the cameras it may not open.
+func discover(roots Roots, report reportFunc) ([]domain.DeviceIdentity, []InaccessibleNode, error) {
 	entries, err := os.ReadDir(roots.SysClassV4L)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, fs.ErrNotExist) {
+		// The class only exists while some video driver is loaded.
+		return nil, nil, nil
 	}
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	type deniedNode struct {
+		entry string
+		err   error
+	}
+
+	var denied []deniedNode
 
 	byID := symlinkMap(roots.DevV4LByID)
 	byPath := symlinkMap(roots.DevV4LByPath)
@@ -75,14 +106,18 @@ func Discover(roots Roots, log *slog.Logger) ([]domain.DeviceIdentity, error) {
 		node := filepath.Join(roots.DevDir, name)
 
 		if !roots.check(filepath.Join(roots.SysClassV4L, name), node) {
-			log.Warn("sysfs v4l entry has no matching /dev char device, skipping", "entry", name)
+			report("sysfs v4l entry has no matching /dev char device, skipping", "entry", name)
 
 			continue
 		}
 
 		class, err := roots.Classify(node)
 		if err != nil {
-			log.Warn("node classification failed, skipping", "node", node, "err", err)
+			report("node classification failed, skipping", "node", node, "err", err)
+
+			if errors.Is(err, fs.ErrPermission) || errors.Is(err, domain.ErrBusy) {
+				denied = append(denied, deniedNode{entry: name, err: err})
+			}
 
 			continue
 		}
@@ -214,7 +249,36 @@ func Discover(roots Roots, log *slog.Logger) ([]domain.DeviceIdentity, error) {
 		out = append(out, identity)
 	}
 
-	return out, nil
+	// One entry per physical camera, none for those with a usable node.
+	var inaccessible []InaccessibleNode
+
+	listed := map[string]bool{}
+
+	for _, d := range denied {
+		entry := filepath.Join(roots.SysClassV4L, d.entry)
+
+		physical, _ := physicalDeviceOf(resolveSysfsDevice(entry))
+		if physical == "" {
+			physical = entry
+		}
+
+		if groups[physical] != nil || listed[physical] {
+			continue
+		}
+
+		listed[physical] = true
+
+		name := sysfsString(filepath.Join(entry, "name"))
+		if name == "" {
+			name = d.entry
+		}
+
+		inaccessible = append(inaccessible, InaccessibleNode{
+			Name: name, Node: filepath.Join(roots.DevDir, d.entry), Err: d.err,
+		})
+	}
+
+	return out, inaccessible, nil
 }
 
 // usbAttrs carries the USB identification read from the physical device's

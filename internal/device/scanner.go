@@ -1,7 +1,9 @@
 package device
 
 import (
+	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,12 +26,20 @@ const (
 
 	// DeviceRemoved marks a previously present device as gone.
 	DeviceRemoved
+
+	// DeviceAccessChanged says the set returned by Scanner.Inaccessible
+	// changed; it carries no identity.
+	DeviceAccessChanged
 )
 
 // DeviceEvent announces one identity transition.
 type DeviceEvent struct {
 	Kind     DeviceEventKind
 	Identity domain.DeviceIdentity
+
+	// appearance numbers the arrivals of one device, so that Retry can tell
+	// a stale event from the current one.
+	appearance int
 }
 
 // Scanner polls sysfs-first discovery on a fixed interval, diffs the result
@@ -48,6 +58,14 @@ type Scanner struct {
 	mu       sync.Mutex
 	known    map[string]bool
 	everSeen map[string]bool
+	arrivals map[string]int
+	// retry holds the events to emit again for devices still present.
+	retry        map[string]DeviceEventKind
+	inaccessible []InaccessibleNode
+
+	// problems are those of the last scan, so each is logged once; only the
+	// scan goroutine touches it.
+	problems map[string]bool
 
 	stopOnce sync.Once
 	wg       sync.WaitGroup
@@ -72,12 +90,34 @@ func NewScanner(roots Roots, log *slog.Logger, interval time.Duration) *Scanner 
 		stop:     make(chan struct{}),
 		known:    map[string]bool{},
 		everSeen: map[string]bool{},
+		arrivals: map[string]int{},
+		retry:    map[string]DeviceEventKind{},
 	}
 }
 
 // Events returns the lifecycle event stream.
 func (sc *Scanner) Events() <-chan DeviceEvent {
 	return sc.events
+}
+
+// Retry asks for ev, the arrival of a device that could not be used, to be
+// emitted again with the same kind on the next scan that still finds it.
+func (sc *Scanner) Retry(ev DeviceEvent) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	key := ev.Identity.Key
+	if sc.known[key] && sc.arrivals[key] == ev.appearance {
+		sc.retry[key] = ev.Kind
+	}
+}
+
+// Inaccessible lists the cameras the last scan was not allowed to open.
+func (sc *Scanner) Inaccessible() []InaccessibleNode {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	return slices.Clone(sc.inaccessible)
 }
 
 // Start begins polling; the first scan runs immediately.
@@ -125,9 +165,22 @@ func (sc *Scanner) loop() {
 }
 
 func (sc *Scanner) scan() {
-	identities, err := Discover(sc.roots, sc.log)
+	seen := map[string]bool{}
+	report := func(msg string, args ...any) {
+		id := fmt.Sprint(msg, args)
+		if !sc.problems[id] {
+			sc.log.Warn(msg, args...)
+		}
+
+		seen[id] = true
+	}
+
+	identities, inaccessible, err := discover(sc.roots, report)
+
+	defer func() { sc.problems = seen }()
+
 	if err != nil {
-		sc.log.Warn("device discovery failed", "err", err)
+		report("device discovery failed", "err", err)
 
 		return
 	}
@@ -141,9 +194,22 @@ func (sc *Scanner) scan() {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
+	if !slices.EqualFunc(sc.inaccessible, inaccessible, sameNode) {
+		previous := sc.inaccessible
+		sc.inaccessible = inaccessible
+
+		if !sc.emit(DeviceEvent{Kind: DeviceAccessChanged}) {
+			sc.inaccessible = previous // announce it on a later scan
+		}
+	}
+
 	// Newly present devices.
 	for key, id := range found {
 		if sc.known[key] {
+			if kind, ok := sc.retry[key]; ok && sc.emit(DeviceEvent{Kind: kind, Identity: id, appearance: sc.arrivals[key]}) {
+				delete(sc.retry, key)
+			}
+
 			continue
 		}
 
@@ -159,7 +225,9 @@ func (sc *Scanner) scan() {
 		sc.known[key] = true
 		sc.everSeen[key] = true
 
-		sc.emit(DeviceEvent{Kind: kind, Identity: id})
+		sc.arrivals[key]++
+
+		sc.emit(DeviceEvent{Kind: kind, Identity: id, appearance: sc.arrivals[key]})
 	}
 
 	// Vanished devices: unmark known but KEEP everSeen so a later
@@ -170,16 +238,24 @@ func (sc *Scanner) scan() {
 		}
 
 		delete(sc.known, key)
+		delete(sc.retry, key)
 		sc.log.Info("device disconnected", "key", key)
 
 		sc.emit(DeviceEvent{Kind: DeviceRemoved, Identity: domain.DeviceIdentity{Key: key}})
 	}
 }
 
-func (sc *Scanner) emit(ev DeviceEvent) {
+func (sc *Scanner) emit(ev DeviceEvent) bool {
 	select {
 	case sc.events <- ev:
+		return true
 	default:
 		sc.log.Warn("device event dropped (consumer too slow)", "kind", ev.Kind, "key", ev.Identity.Key)
+
+		return false
 	}
+}
+
+func sameNode(a, b InaccessibleNode) bool {
+	return a.Node == b.Node && a.Name == b.Name
 }
