@@ -442,49 +442,43 @@ func (m *MainWindow) onEvent(ev app.Event) {
 
 func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.devices = ev.Devices
-
-	m.labels = make([]string, 0, len(ev.Devices))
-
-	for _, d := range ev.Devices {
-		m.labels = append(m.labels, deviceLabel(d))
-	}
-
+	m.labels = deviceLabels(ev.Devices)
 	m.deviceSel.Options = m.labels
 
 	// Keep the selection when the device is still present; a vanished
 	// selection clears the whole context.
-	still := false
-
-	for _, d := range ev.Devices {
-		if d.Identity.Key == m.selected {
-			still = true
-		}
-	}
-
-	if m.selected != "" && !still {
+	if m.selected != "" && m.deviceName(m.selected) == "" {
 		m.selectDevice("")
 	}
 
-	if m.selected == "" && len(m.labels) > 0 {
+	if m.selected == "" && len(m.devices) > 0 {
 		// Auto-select the first usable device on first sight.
-		m.deviceSel.SetSelected(m.labels[0])
+		m.selectDevice(m.devices[0].Identity.Key)
 	}
 
 	m.updateConnection()
-	m.deviceSel.Refresh()
+	m.syncDeviceSelector()
 	m.updateStatusDot()
 	m.rebuildTray()
 	m.applyTrayIcon()
 }
 
-func deviceLabel(d app.DeviceView) string {
-	label := d.Identity.DisplayName
-
-	if !d.Connected {
-		label += " (disconnected)"
+// deviceName is the label of the device, "" when it is not listed.
+func (m *MainWindow) deviceName(key string) string {
+	for i, d := range m.devices {
+		if d.Identity.Key == key {
+			return m.labels[i]
+		}
 	}
 
-	return label
+	return ""
+}
+
+// syncDeviceSelector shows the selected device. The field is set directly:
+// SetSelected would report it as a choice of the user.
+func (m *MainWindow) syncDeviceSelector() {
+	m.deviceSel.Selected = m.deviceName(m.selected)
+	m.deviceSel.Refresh()
 }
 
 func (m *MainWindow) onDeviceSelected(label string) {
@@ -511,6 +505,7 @@ func (m *MainWindow) selectDevice(key string) {
 	}
 
 	m.selected = key
+	m.syncDeviceSelector()
 	m.profileName = ""
 	m.snap = nil
 	m.fmtSnap = nil
@@ -524,7 +519,6 @@ func (m *MainWindow) selectDevice(key string) {
 	if key == "" {
 		m.profileSel.Options = nil
 		m.profiles = nil
-		m.deviceSel.Refresh()
 		m.updateStatusDot()
 		m.updateFooter()
 
@@ -926,7 +920,7 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 		// successes stay silent. No dialogs while nobody watches.
 		if ev.Result.Status != profile.StatusFull {
 			m.fa.SendNotification(fyne.NewNotification(
-				"V4Lens — "+m.displayNameOf(ev.Key),
+				"V4Lens — "+m.displayName(ev.Key),
 				applySummary(ev.Result),
 			))
 		}
@@ -1226,7 +1220,7 @@ func (m *MainWindow) updateFooter() {
 		m.profileTitle.SetText("No device selected")
 		m.profileState.SetText("")
 	case m.profileName == "":
-		m.profileTitle.SetText(m.displayNameOf(m.selected))
+		m.profileTitle.SetText(m.displayName(m.selected))
 		m.profileState.SetText("No profile selected")
 	default:
 		m.profileTitle.SetText(m.profileName)

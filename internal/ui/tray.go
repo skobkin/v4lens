@@ -107,7 +107,7 @@ func (m *MainWindow) buildTrayPreviewItem() *fyne.MenuItem {
 		for _, key := range connected {
 			k := key
 
-			children = append(children, fyne.NewMenuItem(m.displayNameOf(k), func() { m.previewDevice(k) }))
+			children = append(children, fyne.NewMenuItem(m.displayName(k), func() { m.previewDevice(k) }))
 		}
 
 		item.ChildMenu = fyne.NewMenu("", children...)
@@ -121,7 +121,7 @@ func (m *MainWindow) buildTrayPreviewItem() *fyne.MenuItem {
 func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 	key := d.Identity.Key
 
-	item := fyne.NewMenuItemWithIcon(m.displayNameOf(key), theme.NewThemedResource(resources.CameraIcon), nil)
+	item := fyne.NewMenuItemWithIcon(m.displayName(key), theme.NewThemedResource(resources.CameraIcon), nil)
 
 	names, err := m.app.Profiles(key)
 	if err != nil {
@@ -237,11 +237,10 @@ func (m *MainWindow) connectedDeviceKeys() []string {
 	return keys
 }
 
-func (m *MainWindow) displayNameOf(key string) string {
-	for _, d := range m.devices {
-		if d.Identity.Key == key {
-			return d.Identity.DisplayName
-		}
+// displayName is deviceName, falling back to the key.
+func (m *MainWindow) displayName(key string) string {
+	if name := m.deviceName(key); name != "" {
+		return name
 	}
 
 	return key
