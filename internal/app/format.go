@@ -209,9 +209,17 @@ func (a *App) TryCaptureConfig(key string, cfg domain.CaptureConfig) (domain.Cap
 	return resolved, nil
 }
 
-// DeleteProfile removes a stored profile.
+// DeleteProfile removes a stored profile, and the default pointing at it.
 func (a *App) DeleteProfile(key, name string) error {
-	return a.opts.Profiles.Delete(key, name)
+	if err := a.opts.Profiles.Delete(key, name); err != nil {
+		return err
+	}
+
+	if a.DefaultProfile(key) != name {
+		return nil
+	}
+
+	return a.SetDefaultProfile(key, "")
 }
 
 // RenameProfile renames a stored profile and updates the default reference

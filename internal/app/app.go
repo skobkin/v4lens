@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -175,7 +176,14 @@ func (a *App) Prefs() config.Prefs {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	return a.prefs
+	return clonePrefs(a.prefs)
+}
+
+// clonePrefs copies the map, so that no two owners share it.
+func clonePrefs(p config.Prefs) config.Prefs {
+	p.Defaults = maps.Clone(p.Defaults)
+
+	return p
 }
 
 // Start launches the status monitor and hotplug scanning (when Roots are
@@ -376,9 +384,10 @@ func (a *App) publishDevices(force bool) {
 			last[v.Identity.Key] = v
 		}
 
-		sortViews(views)
 		a.lastViews = last
 	}
+
+	sortViews(views)
 
 	a.published = time.Now()
 	a.mu.Unlock()
@@ -704,7 +713,7 @@ func (a *App) SetDefaultProfile(key, name string) error {
 		a.prefs.Defaults[key] = name
 	}
 
-	prefs := a.prefs
+	prefs := clonePrefs(a.prefs)
 	a.mu.Unlock()
 
 	if err := a.opts.Config.Save(prefs); err != nil {
@@ -719,8 +728,10 @@ func (a *App) SetDefaultProfile(key, name string) error {
 // UpdatePrefs replaces the preferences and persists them.
 func (a *App) UpdatePrefs(prefs config.Prefs) error {
 	a.mu.Lock()
-	a.prefs = prefs
+	a.prefs = clonePrefs(prefs)
 	a.mu.Unlock()
+
+	prefs = clonePrefs(prefs)
 
 	if err := a.opts.Config.Save(prefs); err != nil {
 		return err
