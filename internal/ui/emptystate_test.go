@@ -133,9 +133,12 @@ func TestCamerasFoundBeforeTheWindowStartsAreNamed(t *testing.T) {
 	}
 
 	m := NewMainWindow(r.m.fa, a, r.m.dirs, discardLogger())
-	m.Dispatch = func(fn func()) { fn() }
+	// Queued and run here: results also arrive from other goroutines.
+	r.m = m
+	m.Dispatch = func(fn func()) { r.q <- fn }
 	m.Start()
 	t.Cleanup(m.stopMessageTimer)
+	r.drain(100 * time.Millisecond)
 
 	if got := visibleText(m.empty.object); !strings.Contains(got, "Camera cannot be opened") {
 		t.Fatalf("text = %q", got)
