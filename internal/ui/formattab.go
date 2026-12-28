@@ -39,6 +39,8 @@ type FormatTab struct {
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.
 	Dispatch func(fn func())
 
+	unavailable bool
+
 	win      fyne.Window
 	box      *fyne.Container
 	scroller fyne.CanvasObject // nil when constructed directly in tests
@@ -145,10 +147,48 @@ func (t *FormatTab) lookup() string {
 
 // Clear resets the tab when no device is selected.
 func (t *FormatTab) Clear() {
+	t.ClearWithMessage("No device selected.")
+}
+
+// ClearWithMessage drops the device context (model, staged edits, pending
+// results, unavailability) and shows message instead.
+func (t *FormatTab) ClearWithMessage(message string) {
 	t.vm = nil
 	t.gen++
 	t.epoch++
+	t.unavailable = false
+	t.empty.SetText(message)
 	t.box.Objects = []fyne.CanvasObject{t.empty}
+	t.box.Refresh()
+}
+
+// SetAvailable disables every input and action of a device that cannot be
+// used, leaving the values visible. It holds across snapshots until Clear.
+func (t *FormatTab) SetAvailable(available bool) {
+	if t.unavailable == !available {
+		return
+	}
+
+	t.unavailable = !available
+
+	if t.vm == nil {
+		return
+	}
+
+	if available {
+		t.loadIntervals()
+		t.refresh()
+	}
+
+	t.applyAvailability()
+}
+
+func (t *FormatTab) applyAvailability() {
+	for _, w := range []fyne.Disableable{t.inputSel, t.formatSel, t.sizeSel, t.wEntry, t.hEntry, t.fpsSel, t.fpsEntry} {
+		setEnabled(w, !t.unavailable)
+	}
+
+	t.updateButtons()
 }
 
 // VM exposes the current model (nil without a device).
@@ -202,6 +242,7 @@ func (t *FormatTab) rebuild() {
 	t.layoutRows()
 	t.loadIntervals()
 	t.refresh()
+	t.applyAvailability()
 }
 
 // layoutRows assembles the card from the widgets the staged format calls for:
@@ -523,6 +564,16 @@ func (t *FormatTab) loadIntervals() {
 
 	staged := t.vm.Staged()
 
+	// A device that is gone is not queried; keep its rate readable.
+	if t.unavailable {
+		if staged.Interval != nil {
+			t.fpsSel.PlaceHolder = viewmodel.FPSLabel(*staged.Interval)
+			t.fpsSel.Refresh()
+		}
+
+		return
+	}
+
 	// Capabilities are only known for the active input.
 	if t.vm.Uncertain {
 		t.fpsSel.PlaceHolder = "after Apply"
@@ -640,8 +691,8 @@ func hasRange(caps []domain.IntervalCap) bool {
 // for the rate query, which may still move the staged rate, and for an apply
 // already running on this device.
 func (t *FormatTab) updateButtons() {
-	setEnabled(t.applyBtn, t.vm.Dirty() && !t.ratesLoading && !t.applying[t.key])
-	setEnabled(t.revertBtn, t.vm.Dirty())
+	setEnabled(t.applyBtn, !t.unavailable && t.vm.Dirty() && !t.ratesLoading && !t.applying[t.key])
+	setEnabled(t.revertBtn, !t.unavailable && t.vm.Dirty())
 }
 
 func setEnabled(w fyne.Disableable, on bool) {

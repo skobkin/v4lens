@@ -10,6 +10,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
@@ -411,4 +412,87 @@ func TestFormatTabBeforeApplyRunsOnCaller(t *testing.T) {
 	}
 
 	q.expect()
+}
+
+func TestFormatTabClearWithMessageDropsEverything(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60)})
+	r.q.expect()
+
+	release := make(chan error)
+	r.tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		return cfg, <-release
+	}
+	r.tab.formatSel.SetSelected("MJPG")
+	r.q.expect()
+	r.tab.applyBtn.OnTapped()
+
+	// A rate query and the apply are both still in flight.
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+	rateQuery := <-r.q
+
+	r.tab.ClearWithMessage("Loading…")
+	rateQuery()
+
+	release <- errors.New("boom")
+	r.q.expect()
+
+	var texts []string
+
+	walk(r.tab.box, func(o fyne.CanvasObject) {
+		if l, ok := o.(*widget.Label); ok {
+			texts = append(texts, l.Text)
+		}
+	})
+
+	if r.tab.VM() != nil || !slices.Equal(texts, []string{"Loading…"}) {
+		t.Fatalf("cleared tab shows %q", texts)
+	}
+
+	// The same device coming back starts from the device state.
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+
+	if r.tab.VM().Dirty() {
+		t.Fatalf("staged edits survived Clear: %+v", r.tab.VM().Staged())
+	}
+}
+
+func TestFormatTabUnavailableKeepsValuesAcrossRefresh(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60, 30)})
+	r.q.expect()
+
+	tab := r.tab
+	tab.formatSel.SetSelected("MJPG")
+	r.q.expect()
+
+	disabled := func() bool {
+		return tab.inputSel.Disabled() && tab.formatSel.Disabled() && tab.sizeSel.Disabled() &&
+			tab.wEntry.Disabled() && tab.hEntry.Disabled() && tab.fpsSel.Disabled() &&
+			tab.fpsEntry.Disabled() && tab.applyBtn.Disabled() && tab.revertBtn.Disabled()
+	}
+
+	tab.SetAvailable(false)
+
+	if !disabled() || tab.formatSel.Selected != "MJPG" || tab.sizeSel.Selected != "1280×720" {
+		t.Fatalf("disabled=%v format=%q size=%q", disabled(), tab.formatSel.Selected, tab.sizeSel.Selected)
+	}
+
+	tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+
+	if !disabled() || tab.formatSel.Selected != "MJPG" {
+		t.Fatal("unavailability must survive a refresh")
+	}
+
+	// A gone device is not queried.
+	select {
+	case <-r.q:
+		t.Fatal("rates queried on an unavailable device")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	tab.SetAvailable(true)
+	r.q.expect()
+
+	if tab.formatSel.Disabled() || tab.applyBtn.Disabled() || tab.revertBtn.Disabled() {
+		t.Fatal("available again: inputs, Apply and Revert must return")
+	}
 }
