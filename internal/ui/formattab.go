@@ -66,18 +66,21 @@ type FormatTab struct {
 	inputSel  *widget.Select
 	formatSel *widget.Select
 	sizeSel   *widget.Select
-	wEntry    *widget.Entry
-	hEntry    *widget.Entry
+	wEntry    *commitEntry
+	hEntry    *commitEntry
 	fpsSel    *widget.Select
-	fpsEntry  *widget.Entry
-	// fpsShown is the text the tab last put into fpsEntry; anything else in a
-	// focused field is the user typing.
-	fpsShown  string
-	fpsKey    string
-	status    *widget.Label
-	current   *widget.Label
-	applyBtn  *widget.Button
-	revertBtn *widget.Button
+	fpsEntry  *commitEntry
+	// entryKey is the device the entries were made for.
+	entryKey string
+	// fromEntry marks a rate query started by a typed size: Apply stays
+	// usable, as the tap that ended the typing may already be on its way.
+	// applyQueued is that tap, waiting for the rates.
+	fromEntry   bool
+	applyQueued bool
+	status      *widget.Label
+	current     *widget.Label
+	applyBtn    *widget.Button
+	revertBtn   *widget.Button
 }
 
 // NewFormatTab builds the tab shell.
@@ -122,6 +125,11 @@ func (t *FormatTab) dispatch(fn func()) {
 func (t *FormatTab) SetSnapshot(inputs []domain.InputInfo, formats []domain.FormatDesc, active domain.CaptureConfig) {
 	key := t.lookup()
 
+	// Another device's fields must not stage anything into this one.
+	if t.entryKey != key {
+		t.releaseEntries()
+	}
+
 	if t.vm != nil && key == t.key && t.vm.Active.Equal(active) {
 		t.vm.Refresh(inputs, formats)
 	} else {
@@ -161,10 +169,53 @@ func (t *FormatTab) ClearWithMessage(message string) {
 	t.gen++
 	t.epoch++
 	t.unavailable = false
-	t.fpsEntry = nil
+	t.releaseEntries()
 	t.empty.SetText(message)
 	t.box.Objects = []fyne.CanvasObject{t.empty}
 	t.box.Refresh()
+}
+
+// releaseEntries discards the typed fields: they give up the keyboard focus
+// without staging anything.
+func (t *FormatTab) releaseEntries() {
+	for _, e := range []*commitEntry{t.wEntry, t.hEntry, t.fpsEntry} {
+		if e == nil {
+			continue
+		}
+
+		e.OnSubmitted, e.restore = func(string) {}, nil
+
+		if t.win != nil && t.win.Canvas().Focused() == fyne.Focusable(e) {
+			t.win.Canvas().Unfocus()
+		}
+	}
+
+	t.wEntry, t.hEntry, t.fpsEntry = nil, nil, nil
+}
+
+// makeEntries builds the typed fields. They are kept across refreshes of one
+// device so typing is not lost.
+func (t *FormatTab) makeEntries() {
+	t.wEntry = numericEntry("width", func(string) { t.stageFromEntries() })
+	t.hEntry = numericEntry("height", func(string) { t.stageFromEntries() })
+	t.fpsEntry = newCommitEntry(t.onFPSEntry)
+	t.fpsEntry.SetPlaceHolder("fps or 1/60")
+	t.entryKey = t.key
+
+	t.wEntry.restore = t.restoreSize
+	t.hEntry.restore = t.restoreSize
+	t.fpsEntry.restore = func() {
+		if t.vm != nil {
+			t.syncFPSEntry(true)
+		}
+	}
+}
+
+func (t *FormatTab) restoreSize() {
+	if t.vm != nil {
+		staged := t.vm.Staged()
+		setEntries(t.wEntry, t.hEntry, staged.Width, staged.Height)
+	}
 }
 
 // SetAvailable disables every input and action of a device that cannot be
@@ -189,8 +240,12 @@ func (t *FormatTab) SetAvailable(available bool) {
 }
 
 func (t *FormatTab) applyAvailability() {
-	for _, w := range []fyne.Disableable{t.inputSel, t.formatSel, t.sizeSel, t.wEntry, t.hEntry, t.fpsSel, t.fpsEntry} {
+	for _, w := range []fyne.Disableable{t.inputSel, t.formatSel, t.sizeSel, t.fpsSel} {
 		setEnabled(w, !t.unavailable)
+	}
+
+	for _, e := range []*commitEntry{t.wEntry, t.hEntry, t.fpsEntry} {
+		setEnabled(e, !t.unavailable)
 	}
 
 	t.updateButtons()
@@ -216,18 +271,10 @@ func (t *FormatTab) rebuild() {
 	t.inputSel = widget.NewSelect(inputOptions(vm), func(_ string) { t.onInputChanged() })
 	t.formatSel = widget.NewSelect(formatOptions(vm), func(_ string) { t.onFormatChanged() })
 	t.sizeSel = widget.NewSelect(sizeOptions(vm), func(label string) { t.onSizeLabel(label) })
-	t.wEntry = numericEntry("width")
-	t.hEntry = numericEntry("height")
-	t.wEntry.OnSubmitted = func(string) { t.stageFromEntries() }
-	t.hEntry.OnSubmitted = func(string) { t.stageFromEntries() }
-
 	t.fpsSel = widget.NewSelect(nil, t.onFPSLabel)
-	// Kept across refreshes of one device so typing is not lost.
-	if t.fpsEntry == nil || t.fpsKey != t.key {
-		t.fpsEntry = widget.NewEntry()
-		t.fpsEntry.SetPlaceHolder("fps or 1/60")
-		t.fpsEntry.OnSubmitted = t.onFPSEntry
-		t.fpsShown, t.fpsKey = "", t.key
+
+	if t.fpsEntry == nil {
+		t.makeEntries()
 	}
 
 	t.status = widget.NewLabel("")
@@ -370,12 +417,19 @@ func (t *FormatTab) stageFromEntries() {
 	h, herr := strconv.ParseUint(strings.TrimSpace(t.hEntry.Text), 10, 32)
 
 	if werr != nil || herr != nil {
+		t.restoreSize()
 		t.status.SetText("width/height must be numeric")
 
 		return
 	}
 
+	before := t.gen
 	t.stageSize(uint32(w), uint32(h)) //nolint:gosec // bounded by ParseUint 32
+
+	if t.gen != before && t.ratesLoading {
+		t.fromEntry = true
+		t.updateButtons()
+	}
 }
 
 func (t *FormatTab) onFPSLabel(label string) {
@@ -395,6 +449,7 @@ func (t *FormatTab) onFPSEntry(s string) {
 
 	iv, err := viewmodel.ParseFrameRate(s)
 	if err != nil {
+		t.syncFPSEntry(true)
 		t.status.SetText("invalid frame rate: " + err.Error())
 
 		return
@@ -419,14 +474,11 @@ func (t *FormatTab) syncFPSEntry(submitted bool) {
 		return
 	}
 
-	typing := t.win != nil && t.win.Canvas().Focused() == fyne.Focusable(t.fpsEntry) &&
-		t.fpsEntry.Text != t.fpsShown
-	if typing && !submitted {
+	if t.fpsEntry.typing() && !submitted {
 		return
 	}
 
-	t.fpsShown = viewmodel.FormatFrameRate(*iv)
-	t.fpsEntry.SetText(t.fpsShown)
+	t.fpsEntry.show(viewmodel.FormatFrameRate(*iv))
 }
 
 func (t *FormatTab) stageInterval(iv domain.FrameInterval) {
@@ -509,6 +561,15 @@ func (t *FormatTab) onApply() {
 		return
 	}
 
+	if t.ratesLoading {
+		if t.fromEntry {
+			t.applyQueued = true
+			t.status.SetText(applyingText)
+		}
+
+		return
+	}
+
 	staged := t.vm.Staged()
 	want := staged
 
@@ -584,8 +645,10 @@ func (t *FormatTab) onRevert() {
 	}
 
 	// Revert discards typed text too.
-	if t.fpsEntry != nil {
-		t.fpsShown = t.fpsEntry.Text
+	for _, e := range []*commitEntry{t.wEntry, t.hEntry, t.fpsEntry} {
+		if e != nil {
+			e.committed = e.Text
+		}
 	}
 
 	t.vm.SetActive(t.vm.Active, t.vm.Inputs, t.vm.Formats)
@@ -598,6 +661,7 @@ func (t *FormatTab) loadIntervals() {
 	t.gen++
 	gen := t.gen
 	t.ratesLoading, t.ratesErr, t.caps = false, nil, nil
+	t.fromEntry, t.applyQueued = false, false
 
 	if t.vm == nil || !t.vm.TimePerFrame {
 		return
@@ -652,6 +716,9 @@ func (t *FormatTab) loadIntervals() {
 			t.fpsSel.PlaceHolder = "frame rate"
 			t.ratesLoading = false
 
+			queued := t.applyQueued
+			t.fromEntry, t.applyQueued = false, false
+
 			opts := make([]string, 0, len(caps))
 
 			for _, c := range caps {
@@ -687,6 +754,10 @@ func (t *FormatTab) loadIntervals() {
 				t.refresh()
 			} else {
 				t.updateButtons()
+			}
+
+			if queued && !t.unavailable {
+				t.onApply()
 			}
 		})
 	}()
@@ -751,7 +822,8 @@ func hasRange(caps []domain.IntervalCap) bool {
 // for the rate query, which may still move the staged rate, and for an apply
 // already running on this device.
 func (t *FormatTab) updateButtons() {
-	setEnabled(t.applyBtn, !t.unavailable && t.vm.Dirty() && !t.ratesLoading && !t.applying[t.key])
+	ready := !t.ratesLoading || t.fromEntry
+	setEnabled(t.applyBtn, !t.unavailable && t.vm.Dirty() && ready && !t.applying[t.key])
 	setEnabled(t.revertBtn, !t.unavailable && t.vm.Dirty())
 }
 
@@ -898,13 +970,20 @@ func parseSizeLabel(label string) (uint32, uint32, bool) {
 	return uint32(w), uint32(h), err1 == nil && err2 == nil //nolint:gosec // bounded by ParseUint 32
 }
 
-func setEntries(wEntry, hEntry *widget.Entry, w, h uint32) {
-	wEntry.SetText(strconv.FormatUint(uint64(w), 10))
-	hEntry.SetText(strconv.FormatUint(uint64(h), 10))
+// setEntries shows the staged size, leaving a field being typed into alone.
+func setEntries(wEntry, hEntry *commitEntry, w, h uint32) {
+	show := func(e *commitEntry, v uint32) {
+		if !e.typing() {
+			e.show(strconv.FormatUint(uint64(v), 10))
+		}
+	}
+
+	show(wEntry, w)
+	show(hEntry, h)
 }
 
-func numericEntry(placeholder string) *widget.Entry {
-	e := widget.NewEntry()
+func numericEntry(placeholder string, commit func(string)) *commitEntry {
+	e := newCommitEntry(commit)
 	e.TextStyle = fyne.TextStyle{Monospace: true}
 	e.SetPlaceHolder(placeholder)
 
