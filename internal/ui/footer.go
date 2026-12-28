@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -163,11 +164,15 @@ func (m *MainWindow) profileDiffs() int {
 		return -1
 	}
 
-	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values, Inactive: map[uint32]bool{}}
+	snapshot := profile.DeviceSnapshot{
+		Controls: m.snap.Values, Inactive: map[uint32]bool{}, Unread: map[uint32]bool{},
+	}
 
 	for _, d := range m.snap.Descriptors {
 		if d.CurFlags.Has(domain.FlagInactive) {
 			snapshot.Inactive[d.ID] = true
+		} else if _, ok := m.snap.Values[d.ID]; !ok {
+			snapshot.Unread[d.ID] = true
 		}
 	}
 
@@ -180,5 +185,12 @@ func (m *MainWindow) profileDiffs() int {
 		snapshot.Capture = m.fmtSnap.Active
 	}
 
-	return len(profile.Dirty(p, snapshot))
+	diffs := len(profile.Dirty(p, snapshot))
+
+	// Without its value a control cannot be said to match either.
+	if diffs == 0 && slices.ContainsFunc(p.Controls, func(s profile.ControlSetting) bool { return snapshot.Unread[s.ID] }) {
+		return -1
+	}
+
+	return diffs
 }

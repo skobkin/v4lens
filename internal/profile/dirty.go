@@ -14,6 +14,9 @@ type DeviceSnapshot struct {
 	// Inactive lists controls another setting currently overrides; their
 	// values do not make a profile differ.
 	Inactive map[uint32]bool
+	// Unread lists controls the device has but whose value is not known;
+	// nothing can be said about a difference.
+	Unread map[uint32]bool
 }
 
 // DiffKind distinguishes capture-config diffs from control diffs.
@@ -52,7 +55,7 @@ func Dirty(p *Profile, snap DeviceSnapshot) []DiffEntry {
 	}
 
 	for _, s := range p.Controls {
-		if snap.Inactive[s.ID] {
+		if snap.Inactive[s.ID] || snap.Unread[s.ID] {
 			continue
 		}
 
