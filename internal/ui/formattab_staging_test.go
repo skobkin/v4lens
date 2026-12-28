@@ -6,8 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
@@ -51,7 +53,7 @@ func newStagingTab(t *testing.T) *FormatTab {
 	t.Helper()
 	newTestEnv(t)
 
-	tab := NewFormatTab(nil)
+	tab := NewFormatTab(test.NewWindow(nil))
 	tab.Lookup = func() string { return "a" }
 
 	active := activeUYVY()
@@ -240,5 +242,143 @@ func TestFormatTabExactRateFieldOnlyForRanges(t *testing.T) {
 
 	if got := *r.tab.VM().Staged().Interval; got != (domain.FrameInterval{Num: 1, Den: 60}) {
 		t.Fatalf("staged %v, want the fastest supported", got)
+	}
+}
+
+func TestFormatTabStagedEditsSurviveRefresh(t *testing.T) {
+	tab := newStagingTab(t)
+	active := tab.VM().Active
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.sizeSel.SetSelected("3840×2160")
+	tab.SetSnapshot(oneInput, twoFormats, active)
+
+	if tab.formatSel.Selected != "MJPG" || tab.sizeSel.Selected != "3840×2160" || tab.applyBtn.Disabled() {
+		t.Fatalf("staged edits lost: %q %q", tab.formatSel.Selected, tab.sizeSel.Selected)
+	}
+
+	// Another active format is news: the edits are obsolete.
+	changed := active
+	changed.Width, changed.Height = 640, 480
+	tab.SetSnapshot(oneInput, twoFormats, changed)
+
+	if tab.VM().Dirty() || tab.sizeSel.Selected != "640×480" {
+		t.Fatalf("staged = %+v", tab.VM().Staged())
+	}
+
+	// Edits never carry over to another device with the same active format.
+	tab.formatSel.SetSelected("MJPG")
+	tab.Lookup = func() string { return "b" }
+	tab.SetSnapshot(oneInput, twoFormats, changed)
+
+	if tab.VM().Dirty() {
+		t.Fatalf("device b inherited %+v", tab.VM().Staged())
+	}
+}
+
+// The device may be switched before the new snapshot arrives: the old
+// device's edits must not be applied to the new one.
+func TestFormatTabApplyOnlyToSnapshotDevice(t *testing.T) {
+	tab := newStagingTab(t)
+	applied := make(chan string, 1)
+	tab.Apply = func(key string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		applied <- key
+
+		return cfg, nil
+	}
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.Lookup = func() string { return "b" }
+	tab.applyBtn.OnTapped()
+
+	select {
+	case key := <-applied:
+		t.Fatalf("applied device a's edits to %q", key)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestFormatTabApplyResultStaysWithItsDevice(t *testing.T) {
+	tab := newStagingTab(t)
+	q := make(dispatchQueue, 4)
+	tab.Dispatch = q.dispatch
+
+	release := make(chan error)
+	tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		return cfg, <-release
+	}
+
+	active := tab.VM().Active
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.applyBtn.OnTapped()
+
+	// Switch to b and stage something there.
+	tab.Lookup = func() string { return "b" }
+	tab.SetSnapshot(oneInput, twoFormats, active)
+	tab.formatSel.SetSelected("YUYV")
+
+	if tab.applyBtn.Disabled() {
+		t.Fatal("device a's apply must not block device b")
+	}
+
+	before := tab.status.Text
+
+	release <- errors.New("boom")
+	q.expect()
+
+	if tab.status.Text != before {
+		t.Fatalf("status = %q, want %q", tab.status.Text, before)
+	}
+}
+
+func TestFormatTabNoSecondApplyWhileApplying(t *testing.T) {
+	tab := newStagingTab(t)
+	q := make(dispatchQueue, 4)
+	tab.Dispatch = q.dispatch
+
+	release := make(chan struct{})
+	tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		<-release
+
+		return cfg, nil
+	}
+
+	active := tab.VM().Active
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.applyBtn.OnTapped()
+	tab.SetSnapshot(oneInput, twoFormats, active)
+
+	if !tab.applyBtn.Disabled() {
+		t.Fatal("a refresh re-enabled Apply during an apply")
+	}
+
+	close(release)
+	q.expect()
+
+	if tab.applyBtn.Disabled() {
+		t.Fatal("Apply must come back after the apply")
+	}
+}
+
+// The driver may adjust a request back to what is already active: the tab
+// must then show the device, not the request.
+func TestFormatTabAdoptsUnchangedApplyResult(t *testing.T) {
+	tab := newStagingTab(t)
+	q := make(dispatchQueue, 4)
+	tab.Dispatch = q.dispatch
+
+	active := tab.VM().Active
+	tab.Apply = func(string, domain.CaptureConfig) (domain.CaptureConfig, error) {
+		return active, nil
+	}
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.applyBtn.OnTapped()
+	q.expect()
+
+	if tab.VM().Dirty() || tab.formatSel.Selected != "UYVY" || tab.status.Text != "Applied." {
+		t.Fatalf("staged %+v, status %q", tab.VM().Staged(), tab.status.Text)
 	}
 }

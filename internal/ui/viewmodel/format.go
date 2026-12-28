@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,6 +72,22 @@ func (vm *FormatVM) SetActive(active domain.CaptureConfig, inputs []domain.Input
 	vm.staged = active
 	vm.staged.Input = active.Input
 	vm.Uncertain = false
+}
+
+// Refresh replaces the capability lists while the active configuration stays
+// the same, keeping staged edits the device still offers.
+func (vm *FormatVM) Refresh(inputs []domain.InputInfo, formats []domain.FormatDesc) {
+	vm.Inputs = inputs
+	vm.Formats = formats
+
+	listed := slices.ContainsFunc(inputs, func(in domain.InputInfo) bool { return in.Index == vm.staged.Input })
+	if vm.Dirty() && (!listed || vm.formatOf(vm.staged.FourCC) == nil) {
+		vm.SetActive(vm.Active, inputs, formats)
+
+		return
+	}
+
+	vm.SelectInput(vm.staged.Input)
 }
 
 // Staged returns the current staged configuration.

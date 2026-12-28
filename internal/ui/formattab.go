@@ -16,6 +16,8 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/ui/viewmodel"
 )
 
+const applyingText = "Applying…"
+
 // FormatTab is the staged capture-configuration editor: input → pixel
 // format → resolution → frame rate cascade with Apply/Revert. Formats and
 // sizes describe the currently ACTIVE input (S_INPUT is never issued for
@@ -41,6 +43,13 @@ type FormatTab struct {
 	empty    *widget.Label
 
 	vm *viewmodel.FormatVM
+	// key is the device vm describes; it can lag behind Lookup until that
+	// device's snapshot arrives.
+	key string
+	// epoch changes whenever the context does (device switch, Clear), which
+	// orphans apply results still on their way.
+	epoch    int
+	applying map[string]bool
 
 	echo bool
 	gen  int
@@ -101,21 +110,42 @@ func (t *FormatTab) dispatch(fn func()) {
 // SetSnapshot rebuilds the tab from a device snapshot. timePerFrame is
 // derived from the effective config: an interval is reported only when the
 // driver supports V4L2_CAP_TIMEPERFRAME.
+// Staged edits survive a refresh that left the active configuration alone.
 func (t *FormatTab) SetSnapshot(inputs []domain.InputInfo, formats []domain.FormatDesc, active domain.CaptureConfig) {
-	t.vm = viewmodel.NewFormatVM(
-		inputs, formats, active,
-		active.Interval != nil,
-		nil, nil,
-	)
+	key := t.lookup()
 
+	if t.vm != nil && key == t.key && t.vm.Active.Equal(active) {
+		t.vm.Refresh(inputs, formats)
+	} else {
+		t.vm = viewmodel.NewFormatVM(
+			inputs, formats, active,
+			active.Interval != nil,
+			nil, nil,
+		)
+	}
+
+	if key != t.key {
+		t.epoch++
+	}
+
+	t.key = key
 	t.gen++
 	t.rebuild()
+}
+
+func (t *FormatTab) lookup() string {
+	if t.Lookup == nil {
+		return ""
+	}
+
+	return t.Lookup()
 }
 
 // Clear resets the tab when no device is selected.
 func (t *FormatTab) Clear() {
 	t.vm = nil
 	t.gen++
+	t.epoch++
 	t.box.Objects = []fyne.CanvasObject{t.empty}
 }
 
@@ -160,15 +190,12 @@ func (t *FormatTab) rebuild() {
 	t.applyBtn.Disable()
 	t.revertBtn.Disable()
 
-	// Reflect the active config in the pickers (echo-guarded).
-	t.inputSel.SetSelected(inputLabelFor(vm, vm.Active.Input))
-	t.formatSel.SetSelected(string(vm.Active.FourCC))
-
-	if hasDiscrete(vm) {
-		t.sizeSel.SetSelected(sizeLabel(vm.Active.Width, vm.Active.Height))
-	}
-
-	setEntries(t.wEntry, t.hEntry, vm.Active.Width, vm.Active.Height)
+	// Reflect the staged config in the pickers (echo-guarded).
+	staged := vm.Staged()
+	t.inputSel.SetSelected(inputLabelFor(vm, staged.Input))
+	t.formatSel.SetSelected(string(staged.FourCC))
+	t.syncStagedSize()
+	t.echo = true // syncStagedSize lifted the guard
 
 	t.layoutRows()
 	t.loadIntervals()
@@ -396,35 +423,50 @@ func (t *FormatTab) syncStagedSize() {
 }
 
 func (t *FormatTab) onApply() {
-	if t.vm == nil || t.Lookup == nil || t.Apply == nil {
+	if t.vm == nil || t.Apply == nil {
 		return
 	}
 
-	key := t.Lookup()
+	key := t.lookup()
 
-	if key == "" {
+	// Edits belong to the device whose capabilities are shown.
+	if key == "" || key != t.key {
 		return
 	}
 
 	staged := t.vm.Staged()
+	want := staged
 
 	// Without known rates any interval would be a guess.
 	if t.ratesErr != nil {
-		staged.Interval = nil
+		want.Interval = nil
 	}
 
-	t.applyBtn.Disable()
-	t.status.SetText("Applying…")
+	if t.applying == nil {
+		t.applying = map[string]bool{}
+	}
+
+	t.applying[key] = true
+	epoch := t.epoch
+
+	t.updateButtons()
+	t.status.SetText(applyingText)
 
 	go func() {
-		_, err := t.Apply(key, staged)
+		effective, err := t.Apply(key, want)
 
 		t.dispatch(func() {
+			delete(t.applying, key)
+
 			if t.vm == nil {
 				return
 			}
 
-			t.applyBtn.Enable()
+			t.updateButtons()
+
+			if epoch != t.epoch || t.lookup() != key {
+				return
+			}
 
 			if err != nil {
 				t.status.SetText("Apply failed: " + err.Error())
@@ -433,8 +475,13 @@ func (t *FormatTab) onApply() {
 				return
 			}
 
-			// The effective state arrives via the FormatSnapshot event;
-			// here we only acknowledge.
+			// A new effective state arrives via the FormatSnapshot event. A
+			// request the driver adjusted back to the active one brings no
+			// news, so drop it here.
+			if t.vm.Active.Equal(effective) && t.vm.Staged().Equal(staged) && t.vm.Dirty() {
+				t.onRevert()
+			}
+
 			t.status.SetText("Applied.")
 		})
 	}()
@@ -466,10 +513,7 @@ func (t *FormatTab) loadIntervals() {
 	t.fpsSel.PlaceHolder = "loading…"
 	t.fpsSel.Refresh()
 
-	key := ""
-	if t.Lookup != nil {
-		key = t.Lookup()
-	}
+	key := t.lookup()
 
 	staged := t.vm.Staged()
 
@@ -563,6 +607,10 @@ func (t *FormatTab) refresh() {
 		text += " Frame rates unavailable (" + t.ratesErr.Error() + "); the driver will choose."
 	}
 
+	if t.applying[t.key] {
+		text = applyingText
+	}
+
 	t.status.SetText(text)
 	t.current.SetText("Current: " + captureDesc(t.vm.Active))
 	t.updateButtons()
@@ -583,9 +631,10 @@ func hasRange(caps []domain.IntervalCap) bool {
 }
 
 // updateButtons enables Apply and Revert for staged changes. Apply also waits
-// for the rate query, which may still move the staged rate.
+// for the rate query, which may still move the staged rate, and for an apply
+// already running on this device.
 func (t *FormatTab) updateButtons() {
-	setEnabled(t.applyBtn, t.vm.Dirty() && !t.ratesLoading)
+	setEnabled(t.applyBtn, t.vm.Dirty() && !t.ratesLoading && !t.applying[t.key])
 	setEnabled(t.revertBtn, t.vm.Dirty())
 }
 
