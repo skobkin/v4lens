@@ -96,6 +96,11 @@ func ActiveCaptureConfig(fd uintptr) (domain.CaptureConfig, domain.BufferType, e
 	}
 
 	pix, err := GetFormat(fd)
+	if notSupported(err) {
+		// Lets callers tell a missing feature from a failed read.
+		err = fmt.Errorf("%w: %w", domain.ErrUnsupported, err)
+	}
+
 	if err != nil {
 		return domain.CaptureConfig{}, domain.BufferTypeUnknown, wrapBusy(fmt.Errorf("G_FMT: %w", err))
 	}

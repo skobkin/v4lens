@@ -183,6 +183,10 @@ func (a *App) firstReadFailure(key string, id uint32) bool {
 	return true
 }
 
+// UnreadCaptureFormat is the entry SaveProfile returns for a capture format
+// it could not read.
+const UnreadCaptureFormat = "capture format"
+
 // readFormatSnapshot needs the effective configuration; missing input or
 // format lists only leave those lists empty.
 func (a *App) readFormatSnapshot(ctx context.Context, h device.Handle, key string) (FormatSnapshot, error) {

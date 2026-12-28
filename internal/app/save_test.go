@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -152,5 +153,55 @@ func TestReadFailureWarnsOncePerConnection(t *testing.T) {
 
 	if count("WARN") != 2 {
 		t.Fatalf("no warning after reconnect: warn=%d", count("WARN"))
+	}
+}
+
+func TestSaveWithUnreadableFormat(t *testing.T) {
+	a, h, _ := hookApp(t, nil)
+
+	if _, err := a.SaveProfile(testKey, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	capture := func(name string) *domain.CaptureConfig {
+		t.Helper()
+
+		p, err := a.ProfileStore().Load(testKey, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return p.Capture
+	}
+	before := *capture("Desk")
+
+	h.set(func() { h.activeErr = errors.New("boom") })
+
+	for _, name := range []string{"Desk", "New"} {
+		unread, err := a.SaveProfile(testKey, name)
+		if err != nil || !slices.Equal(unread, []string{UnreadCaptureFormat}) {
+			t.Fatalf("%s: unread = %q, %v", name, unread, err)
+		}
+	}
+
+	if got := capture("Desk"); got == nil || !got.Equal(before) {
+		t.Fatalf("capture section lost: %+v", got)
+	}
+
+	if got := capture("New"); got != nil {
+		t.Fatalf("capture invented: %+v", got)
+	}
+
+	// A device that cannot report a format at all is not a failed read.
+	h.set(func() { h.activeErr = fmt.Errorf("G_FMT: %w", domain.ErrUnsupported) })
+
+	for _, name := range []string{"Desk", "Other"} {
+		if unread, err := a.SaveProfile(testKey, name); err != nil || len(unread) != 0 {
+			t.Fatalf("%s: unread = %q, %v", name, unread, err)
+		}
+	}
+
+	if capture("Desk") == nil || capture("Other") != nil {
+		t.Fatal("unsupported format changed the capture sections")
 	}
 }

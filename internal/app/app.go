@@ -721,9 +721,10 @@ func (a *App) notifyAllowed(key string) bool {
 // (UI_UX_SPEC: Save stores read-back state, never unconfirmed intent).
 // Only the profile-managed control set is persisted.
 //
-// unread names the controls that could not be read. Each keeps its value
-// from the existing profile of this name, if there is one. Save fails when
-// the device is gone or none of the controls can be read.
+// unread names what could not be read: controls, and UnreadCaptureFormat.
+// Each keeps its value from the existing profile of this name, if there is
+// one. Save fails when the device is gone or none of the controls can be
+// read.
 func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 	sess, identity, err := a.entryFor(key)
 	if err != nil {
@@ -740,6 +741,8 @@ func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 		values  []domain.ControlValue
 		failed  []uint32
 		keep    = map[uint32]string{}
+
+		formatErr error
 	)
 
 	err = sess.Do(ctx, func(h device.Handle) error {
@@ -751,7 +754,7 @@ func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 		case deviceGone(err):
 			return err
 		default:
-			a.log.Warn("capture format unreadable, saving controls only", "device", key, "err", err)
+			formatErr = err
 		}
 
 		descs, err := h.EnumerateControls(ctx)
@@ -789,8 +792,25 @@ func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 		settings = append(settings, profile.ControlSetting{ID: v.ID, Name: keep[v.ID], Value: v})
 	}
 
+	var previous *profile.Profile
+	if formatErr != nil || len(failed) > 0 {
+		previous = a.previousProfile(key, name)
+	}
+
+	if formatErr != nil {
+		if previous != nil {
+			capture = previous.Capture
+		}
+
+		// A device that cannot report a format is not worth mentioning.
+		if !errors.Is(formatErr, domain.ErrUnsupported) {
+			a.log.Warn("capture format unreadable", "device", key, "err", formatErr)
+			unread = append(unread, UnreadCaptureFormat)
+		}
+	}
+
 	if len(failed) > 0 {
-		settings = append(settings, a.previousSettings(key, name, failed)...)
+		settings = append(settings, settingsOf(previous, failed)...)
 		order := func(s profile.ControlSetting) int { return slices.Index(ids, s.ID) }
 		slices.SortFunc(settings, func(x, y profile.ControlSetting) int { return order(x) - order(y) })
 
@@ -825,9 +845,9 @@ func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 	return unread, nil
 }
 
-// previousSettings returns what the stored profile holds for the given
-// controls.
-func (a *App) previousSettings(key, name string, ids []uint32) []profile.ControlSetting {
+// previousProfile returns the stored profile of this name, nil when there is
+// none that can be read.
+func (a *App) previousProfile(key, name string) *profile.Profile {
 	old, err := a.opts.Profiles.Load(key, name)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -837,9 +857,18 @@ func (a *App) previousSettings(key, name string, ids []uint32) []profile.Control
 		return nil
 	}
 
+	return old
+}
+
+// settingsOf returns what p, which may be nil, holds for the given controls.
+func settingsOf(p *profile.Profile, ids []uint32) []profile.ControlSetting {
+	if p == nil {
+		return nil
+	}
+
 	var out []profile.ControlSetting
 
-	for _, s := range old.Controls {
+	for _, s := range p.Controls {
 		if slices.Contains(ids, s.ID) {
 			out = append(out, s)
 		}

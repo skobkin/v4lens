@@ -1,6 +1,7 @@
 package v4l
 
 import (
+	"errors"
 	"testing"
 	"unsafe"
 
@@ -68,6 +69,21 @@ func TestOtherEnumerationErrorsAreReported(t *testing.T) {
 
 	if _, _, err := ActiveCaptureConfig(0); err == nil {
 		t.Error("active config: EIO swallowed")
+	}
+}
+
+func TestUnsupportedFormatReadIsMarked(t *testing.T) {
+	for errno, want := range map[unix.Errno]bool{unix.ENOTTY: true, unix.EINVAL: true, unix.EIO: false} {
+		fakeKernel(t, errno, nil)
+
+		if errno == unix.EIO {
+			// Let G_INPUT through, so that G_FMT is what fails.
+			fakeKernel(t, errno, map[uint32]func(unsafe.Pointer){ReqsOf().GInput: func(unsafe.Pointer) {}})
+		}
+
+		if _, _, err := ActiveCaptureConfig(0); errors.Is(err, domain.ErrUnsupported) != want {
+			t.Errorf("%v: %v", errno, err)
+		}
 	}
 }
 
