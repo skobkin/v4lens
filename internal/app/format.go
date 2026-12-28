@@ -79,13 +79,12 @@ func (a *App) ApplyFormat(key string, cfg domain.CaptureConfig) (domain.CaptureC
 }
 
 // WriteControl performs one manual control write as a session short op.
-func (a *App) WriteControl(key string, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
+// Canceling ctx withdraws a write that has not reached the device yet.
+func (a *App) WriteControl(ctx context.Context, key string, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
 	sess, err := a.sessionFor(key)
 	if err != nil {
 		return domain.WriteResult{}, err
 	}
-
-	ctx := context.Background()
 
 	var wr domain.WriteResult
 
@@ -110,13 +109,11 @@ func (a *App) WriteControl(key string, id uint32, v domain.ControlValue) (domain
 // mutation and refreshes snapshots afterwards. MODIFY_LAYOUT controls MUST
 // use this path: the write can invalidate buffer layout, so it may never
 // run as an ordinary live write next to an active stream.
-func (a *App) WriteControlExclusive(key string, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
+func (a *App) WriteControlExclusive(ctx context.Context, key string, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
 	sess, err := a.sessionFor(key)
 	if err != nil {
 		return domain.WriteResult{}, err
 	}
-
-	ctx := context.Background()
 
 	mut, err := sess.BeginMutation(ctx, "write-modify-layout")
 	if err != nil {
@@ -128,6 +125,11 @@ func (a *App) WriteControlExclusive(key string, id uint32, v domain.ControlValue
 	var wr domain.WriteResult
 
 	err = mut.Do(func(h device.Handle) error {
+		// The grant may have raced the cancellation.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		res, werr := h.WriteControl(ctx, id, v)
 		if werr != nil {
 			return werr

@@ -337,7 +337,7 @@ func TestMainWindowWriteResultUpdatesRenderer(t *testing.T) {
 
 	r := m.imageP.Renderer(0x00980900)
 
-	m.onWriteResult(fixtureKey, 0x00980900,
+	m.onWriteResult(m.coalescer, 0x00980900,
 		domain.WriteResult{Accepted: true, Effective: &domain.ControlValue{ID: 0x00980900, Type: domain.TypeInteger, Int: 7}},
 		nil,
 	)

@@ -83,7 +83,7 @@ func TestCoalescerNewestWinsSingleWrite(t *testing.T) {
 	}
 }
 
-func TestCoalescerCommitBypassesWait(t *testing.T) {
+func TestCoalescerCommitDoesNotWaitForPeriod(t *testing.T) {
 	clock := newFakeClock()
 
 	writes := make(chan domain.ControlValue, 16)
@@ -101,15 +101,15 @@ func TestCoalescerCommitBypassesWait(t *testing.T) {
 	defer c.Stop()
 
 	c.Offer(1, domain.NewIntValue(1, domain.TypeInteger, 5))
-	c.Commit(context.Background(), 1, domain.NewIntValue(1, domain.TypeInteger, 9))
+	c.Commit(1, domain.NewIntValue(1, domain.TypeInteger, 9))
 
 	select {
 	case v := <-writes:
 		if v.Int != 9 {
 			t.Fatalf("commit wrote %d, want 9", v.Int)
 		}
-	default:
-		t.Fatal("commit must write immediately")
+	case <-time.After(2 * time.Second):
+		t.Fatal("commit must not wait for the period")
 	}
 
 	if c.Pending(1) {
@@ -236,7 +236,9 @@ func TestCoalescerReofferAfterCommitStillWrites(t *testing.T) {
 
 	// Commit cancels the first schedule; a later Offer must still fire.
 	c.Offer(1, domain.NewIntValue(1, domain.TypeInteger, 1))
-	c.Commit(context.Background(), 1, domain.NewIntValue(1, domain.TypeInteger, 2))
+	c.Commit(1, domain.NewIntValue(1, domain.TypeInteger, 2))
+	// The committed value has to be on its way before a newer one replaces it.
+	waitFor(t, func() bool { return len(writes) == 1 })
 	c.Offer(1, domain.NewIntValue(1, domain.TypeInteger, 3))
 
 	clock.fireAll()

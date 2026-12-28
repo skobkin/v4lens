@@ -86,7 +86,7 @@ func TestConcurrentRefreshesPublishInReadOrder(t *testing.T) {
 	}
 
 	for i := range int64(40) {
-		if _, err := a.WriteControl(testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, i+1)); err != nil {
+		if _, err := a.WriteControl(context.Background(), testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, i+1)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,7 +150,7 @@ func TestUnplugDuringWrite(t *testing.T) {
 		ch := make(chan error, 1)
 
 		go func() {
-			_, err := a.WriteControl(testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, 1))
+			_, err := a.WriteControl(context.Background(), testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, 1))
 			ch <- err
 		}()
 

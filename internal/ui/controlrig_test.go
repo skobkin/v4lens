@@ -1,0 +1,301 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+
+	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/config"
+	"git.skobk.in/skobkin/v4lens/internal/device"
+	"git.skobk.in/skobkin/v4lens/internal/device/fakebackend"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/platform"
+	"git.skobk.in/skobkin/v4lens/internal/profile"
+)
+
+const (
+	idBright = 0x00980900
+	idWBAuto = 0x0098090c
+	idWBTemp = 0x0098091a
+	idPanRel = 0x009a0904
+	idRO     = 0x01990921
+)
+
+// controlRig is the main window over the real app layer and fake cameras.
+// UI dispatches are queued and run on the test goroutine by until.
+type controlRig struct {
+	t     *testing.T
+	a     *app.App
+	m     *MainWindow
+	store *profile.Store
+	q     chan func()
+	sys   string
+	cams  []*rigCam
+}
+
+// rigCam is one fake camera whose writes can be held back.
+type rigCam struct {
+	*fakebackend.Backend
+
+	mu      sync.Mutex
+	gate    chan struct{}
+	started []uint32
+}
+
+func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
+	c.mu.Lock()
+	gate := c.gate
+	c.started = append(c.started, id)
+	c.mu.Unlock()
+
+	if gate != nil {
+		<-gate
+	}
+
+	return c.Backend.WriteControl(ctx, id, v)
+}
+
+// hold blocks writes until the returned function is called.
+func (c *rigCam) hold(t *testing.T) (release func()) {
+	gate := make(chan struct{})
+
+	c.mu.Lock()
+	c.gate = gate
+	c.mu.Unlock()
+
+	release = sync.OnceFunc(func() {
+		c.mu.Lock()
+		c.gate = nil
+		c.mu.Unlock()
+
+		close(gate)
+	})
+	t.Cleanup(release)
+
+	return release
+}
+
+// writes counts the writes of id that reached the driver.
+func (c *rigCam) writes(id uint32) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	n := 0
+
+	for _, w := range c.started {
+		if w == id {
+			n++
+		}
+	}
+
+	return n
+}
+
+func (c *rigCam) value(id uint32) int64 {
+	s, _ := c.FindControl(id)
+
+	return s.Value
+}
+
+func rigCamera(name string) fakebackend.Options {
+	return fakebackend.Options{
+		Node: "/dev/fake", Card: name, Caps: domain.CaptureCaps{SinglePlanar: true},
+		Controls: []fakebackend.ControlSpec{
+			{ID: idBright, Name: "Brightness", Type: domain.TypeInteger, Min: 0, Max: 100, Value: 50},
+			{ID: idWBAuto, Name: "White Balance, Automatic", Type: domain.TypeBoolean, Max: 1, Value: 1, Flags: domain.FlagUpdate},
+			{ID: idWBTemp, Name: "White Balance Temperature", Type: domain.TypeInteger, Min: 2800, Max: 6500, Step: 10, Value: 4600, DependsOn: idWBAuto},
+			{ID: idPanRel, Name: "Pan, Relative", Type: domain.TypeButton},
+			{ID: idRO, Name: "Firmware temp", Type: domain.TypeInteger, Min: 0, Max: 100, Value: 42, Flags: domain.FlagReadOnly},
+		},
+		Formats: []fakebackend.FormatSpec{{
+			FourCC: "UYVY",
+			Sizes:  []domain.FrameSize{{Width: 1280, Height: 720}},
+			Intervals: map[string][]domain.IntervalCap{
+				"1280x720": {{Min: domain.FrameInterval{Num: 1, Den: 30}}},
+			},
+		}},
+		Inputs:       []domain.InputInfo{{Index: 0, Name: "Camera 1"}},
+		Active:       domain.CaptureConfig{FourCC: "UYVY", Width: 1280, Height: 720},
+		TimePerFrame: true,
+	}
+}
+
+func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
+	t.Helper()
+
+	fa := test.NewApp()
+	root := t.TempDir()
+	r := &controlRig{t: t, q: make(chan func(), 4096), sys: filepath.Join(root, "class")}
+
+	must := func(err error) {
+		t.Helper()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cards := map[string]string{}
+	nodes := map[string]*rigCam{}
+
+	for i, opts := range cams {
+		n := fmt.Sprintf("video%d", i)
+		dev := filepath.Join(root, "devices", fmt.Sprintf("cam%d", i))
+		must(os.MkdirAll(dev, 0o750))
+		must(os.MkdirAll(filepath.Join(r.sys, n), 0o750))
+
+		for k, v := range map[string]string{"idVendor": "0000", "idProduct": "0001", "serial": fmt.Sprintf("TEST-%d", i)} {
+			must(os.WriteFile(filepath.Join(dev, k), []byte(v), 0o600))
+		}
+
+		must(os.Symlink(dev, filepath.Join(r.sys, n, "device")))
+
+		node := filepath.Join(root, "dev", n)
+		cam := &rigCam{Backend: fakebackend.New(opts)}
+		cards[node], nodes[node] = opts.Card, cam
+		r.cams = append(r.cams, cam)
+	}
+
+	cfg := config.NewStore(filepath.Join(root, "config.yaml"))
+	r.store = profile.NewStore(filepath.Join(root, "profiles"), nil)
+
+	a, err := app.New(app.Options{
+		Config:       cfg,
+		Profiles:     r.store,
+		ScanInterval: 10 * time.Millisecond,
+		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
+			return nodes[id.CaptureEndpoint().Node], nil
+		},
+		Roots: device.Roots{
+			SysClassV4L: r.sys,
+			DevDir:      filepath.Join(root, "dev"),
+			CheckNode:   func(string, string) bool { return true },
+			Classify: func(n string) (device.NodeClass, error) {
+				return device.NodeClass{Card: cards[n], SinglePlanar: true}, nil
+			},
+		},
+	})
+	must(err)
+
+	r.a = a
+	r.m = NewMainWindow(fa, a, platform.ForTest(func(string) string { return root }, 1234), discardLogger())
+	r.m.Dispatch = func(fn func()) { r.q <- fn }
+	r.m.format.Dispatch = r.m.Dispatch
+	r.m.Start()
+	a.Start()
+
+	t.Cleanup(func() {
+		r.m.stopCoalescer()
+		a.Stop()
+	})
+
+	r.until("the first device is shown", func() bool {
+		return len(r.m.devices) == len(cams) && r.m.snap != nil && r.m.fmtSnap != nil
+	})
+	// Connecting and selecting both publish a snapshot; let both arrive.
+	r.drain(100 * time.Millisecond)
+
+	return r
+}
+
+// until runs queued UI work until cond holds.
+func (r *controlRig) until(what string, cond func() bool) {
+	r.t.Helper()
+
+	deadline := time.After(3 * time.Second)
+
+	for !cond() {
+		select {
+		case fn := <-r.q:
+			fn()
+		case <-time.After(time.Millisecond):
+		case <-deadline:
+			r.t.Fatalf("timed out waiting until %s", what)
+		}
+	}
+}
+
+// drain runs queued UI work for a while, for asserting that nothing happens.
+func (r *controlRig) drain(d time.Duration) {
+	end := time.After(d)
+
+	for {
+		select {
+		case fn := <-r.q:
+			fn()
+		case <-end:
+			return
+		}
+	}
+}
+
+// settle waits until no control write is outstanding and its effects landed.
+func (r *controlRig) settle() {
+	r.t.Helper()
+	r.until("writes settle", func() bool { return r.m.unsettledWrites() == 0 })
+	r.drain(50 * time.Millisecond)
+}
+
+// keyOf returns the device key of the i-th rig camera (they are sorted by key).
+func (r *controlRig) keyOf(i int) string {
+	return r.m.devices[i].Identity.Key
+}
+
+func (r *controlRig) renderer(id uint32) ControlRenderer {
+	for _, p := range []*ControlPanel{r.m.imageP, r.m.ptzP, r.m.advP} {
+		if x := p.Renderer(id); x != nil {
+			return x
+		}
+	}
+
+	return nil
+}
+
+func (r *controlRig) slider(id uint32) *widget.Slider {
+	r.t.Helper()
+
+	x := r.renderer(id)
+	if x == nil {
+		r.t.Fatalf("no control 0x%08x", id)
+	}
+
+	return find[*widget.Slider](x.Object())
+}
+
+func (r *controlRig) check(id uint32) *widget.Check {
+	return find[*widget.Check](r.renderer(id).Object())
+}
+
+// drag moves a slider the way a finished drag does.
+func drag(s *widget.Slider, v float64) {
+	s.OnChanged(v)
+	s.Value = v
+	s.OnChangeEnded(v)
+}
+
+// unplug removes the i-th camera from sysfs.
+func (r *controlRig) unplug(i int) {
+	r.t.Helper()
+
+	if err := os.Remove(filepath.Join(r.sys, fmt.Sprintf("video%d", i), "device")); err != nil {
+		r.t.Fatal(err)
+	}
+
+	if err := os.Remove(filepath.Join(r.sys, fmt.Sprintf("video%d", i))); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func footerHas(r *controlRig, parts ...string) bool {
+	return slices.ContainsFunc(parts, func(p string) bool { return strings.Contains(r.m.footerMsg.Text, p) })
+}

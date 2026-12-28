@@ -97,7 +97,6 @@ type MainWindow struct {
 	snap        *app.ControlsSnapshot
 	fmtSnap     *app.FormatSnapshot
 	coalescer   *viewmodel.Coalescer
-	inflight    int
 	lastMsg     string
 }
 
@@ -491,7 +490,6 @@ func (m *MainWindow) selectDevice(key string) {
 	m.snap = nil
 	m.fmtSnap = nil
 	m.lastMsg = ""
-	m.inflight = 0
 
 	if key == "" {
 		m.imageP.SetContent(nil, nil, false)
@@ -759,53 +757,72 @@ func (m *MainWindow) recordApplyMessage(ev app.ApplyFinished) {
 // ---- control writes ----
 
 // controlHooks builds the write routing for the control panels: slider
-// movement coalesces, discrete edits commit, MODIFY_LAYOUT controls take
-// the exclusive path.
+// movement is throttled, discrete edits are committed, presses are all kept.
+// Everything goes through the coalescer's worker.
 func (m *MainWindow) controlHooks() Hooks {
 	return Hooks{
 		Offer: func(id uint32, v domain.ControlValue) {
-			m.inflight++
-			m.updateFooter()
-
-			if m.coalescer != nil {
-				m.coalescer.Offer(id, v)
+			// An action must not run for every step of a drag.
+			if m.coalescer == nil || m.isAction(id) {
+				return
 			}
+
+			m.coalescer.Offer(id, v)
+			m.writeQueued()
 		},
 		Commit: func(id uint32, v domain.ControlValue) {
-			m.inflight++
-			m.updateFooter()
-
 			if m.coalescer == nil {
-				m.inflight--
-
 				return
 			}
 
-			if d := m.descriptorOf(id); d != nil && d.Flags.Has(domain.FlagModifyLayout) {
-				// Never a live coalesced write: exclusive mutation, then
-				// a snapshot refresh (layout may change capabilities).
-				key := m.selected
+			m.writeQueued()
 
-				go func() {
-					_, _ = m.app.WriteControlExclusive(key, id, v)
-				}()
+			d := m.descriptorOf(id)
 
-				return
+			switch {
+			case m.isAction(id):
+				if err := m.coalescer.Press(id, v); err != nil {
+					m.lastMsg = fmt.Sprintf("Write failed: %v", err)
+				}
+			case d != nil && d.Flags.Has(domain.FlagModifyLayout):
+				m.coalescer.CommitLayout(id, v, m.layoutWriter(m.selected))
+			default:
+				m.coalescer.Commit(id, v)
 			}
 
-			m.coalescer.Commit(context.Background(), id, v)
+			m.updateFooter()
 		},
 	}
 }
 
+// writeQueued drops the previous message in favor of the write progress.
+func (m *MainWindow) writeQueued() {
+	m.lastMsg = ""
+	m.updateFooter()
+}
+
+// isAction reports a control whose every write does something.
+func (m *MainWindow) isAction(id uint32) bool {
+	d := m.descriptorOf(id)
+
+	return d != nil && (d.Type == domain.TypeButton || d.Flags.Has(domain.FlagExecuteOnWrite))
+}
+
+// layoutWriter writes a layout-changing control: never an ordinary live
+// write, as it can invalidate the buffer layout.
+func (m *MainWindow) layoutWriter(key string) viewmodel.WriteFunc {
+	return func(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
+		return m.app.WriteControlExclusive(ctx, key, id, v)
+	}
+}
+
 // onWriteResult refreshes the renderer from the truthful effective value
-// (never from the requested one) and surfaces errors in the footer.
-func (m *MainWindow) onWriteResult(key string, id uint32, wr domain.WriteResult, err error) {
-	if key != m.selected {
+// (never from the requested one) and surfaces errors in the footer. Results
+// of a coalescer that was replaced belong to another device context.
+func (m *MainWindow) onWriteResult(from *viewmodel.Coalescer, id uint32, wr domain.WriteResult, err error) {
+	if from == nil || from != m.coalescer {
 		return
 	}
-
-	m.inflight--
 
 	if err != nil {
 		m.lastMsg = fmt.Sprintf("Write failed: %v", err)
@@ -814,7 +831,7 @@ func (m *MainWindow) onWriteResult(key string, id uint32, wr domain.WriteResult,
 		return
 	}
 
-	if wr.Effective != nil {
+	if wr.Effective != nil && !from.Unsettled(id) {
 		for _, p := range []*ControlPanel{m.imageP, m.ptzP, m.advP} {
 			if r := p.Renderer(id); r != nil {
 				r.SetValue(*wr.Effective)
@@ -850,16 +867,19 @@ func (m *MainWindow) setupCoalescer() {
 		return
 	}
 
-	m.coalescer = viewmodel.NewCoalescer(
-		func(_ context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
-			return m.app.WriteControl(key, id, v)
+	var c *viewmodel.Coalescer
+
+	c = viewmodel.NewCoalescer(
+		func(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
+			return m.app.WriteControl(ctx, key, id, v)
 		},
 		func(id uint32, wr domain.WriteResult, err error) {
-			m.dispatch(func() { m.onWriteResult(key, id, wr, err) })
+			m.dispatch(func() { m.onWriteResult(c, id, wr, err) })
 		},
 		viewmodel.DefaultCoalescePeriod,
 		nil,
 	)
+	m.coalescer = c
 }
 
 func (m *MainWindow) stopCoalescer() {
@@ -872,7 +892,17 @@ func (m *MainWindow) stopCoalescer() {
 func (m *MainWindow) resetCoalescer() {
 	if m.coalescer != nil {
 		m.coalescer.Reset()
+		m.updateFooter()
 	}
+}
+
+// unsettledWrites counts the writes still on their way to the device.
+func (m *MainWindow) unsettledWrites() int {
+	if m.coalescer == nil {
+		return 0
+	}
+
+	return m.coalescer.UnsettledCount()
 }
 
 // ---- footer ----
@@ -906,19 +936,20 @@ func (m *MainWindow) updateFooter() {
 	}
 
 	dirty := m.profileName != "" && m.profileDiffs() > 0
+	writes := m.unsettledWrites()
 
 	switch {
 	case m.lastMsg != "":
 		m.footerMsg.SetText(m.lastMsg)
-	case m.inflight > 0:
-		m.footerMsg.SetText(fmt.Sprintf("%d write(s) in flight", m.inflight))
+	case writes > 0:
+		m.footerMsg.SetText(fmt.Sprintf("%d write(s) in flight", writes))
 	case dirty:
 		m.footerMsg.SetText("Camera settings differ from saved profile")
 	default:
 		m.footerMsg.SetText("")
 	}
 
-	if dirty && m.lastMsg == "" && m.inflight == 0 {
+	if dirty && m.lastMsg == "" && writes == 0 {
 		m.warnIcon.Show()
 	} else {
 		m.warnIcon.Hide()

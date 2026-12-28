@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -103,7 +104,7 @@ func TestSaveFailsAndKeepsTheFile(t *testing.T) {
 
 			before := profileFile(t, a, "Desk")
 
-			if _, err := a.WriteControl(testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, 9)); err != nil {
+			if _, err := a.WriteControl(context.Background(), testKey, idBrightness, domain.NewIntValue(idBrightness, domain.TypeInteger, 9)); err != nil {
 				t.Fatal(err)
 			}
 
