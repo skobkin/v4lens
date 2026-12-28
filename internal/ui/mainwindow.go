@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -99,7 +100,9 @@ type MainWindow struct {
 	snap        *app.ControlsSnapshot
 	fmtSnap     *app.FormatSnapshot
 	coalescer   *viewmodel.Coalescer
-	lastMsg     string
+	// loadErr is why the selected device's snapshot could not be read.
+	loadErr error
+	lastMsg string
 }
 
 // NewMainWindow builds the window (not yet subscribed to events). dirs
@@ -144,6 +147,10 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.advP = NewControlPanel(Hooks{})
 
 	m.format = NewFormatTab(m.win)
+
+	for _, p := range m.panels() {
+		p.canvas = m.win.Canvas()
+	}
 
 	m.tabs = container.NewAppTabs(
 		container.NewTabItemWithIcon("PTZ", theme.NewThemedResource(resources.CrosshairIcon), m.ptzP.Object()),
@@ -400,6 +407,8 @@ func (m *MainWindow) onEvent(ev app.Event) {
 		m.onControlsSnapshot(e)
 	case app.FormatSnapshot:
 		m.onFormatSnapshot(e)
+	case app.SnapshotFailed:
+		m.onSnapshotFailed(e)
 	case app.ApplyFinished:
 		m.onApplyFinished(e)
 	case app.PrefsChanged:
@@ -448,6 +457,7 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 		m.deviceSel.SetSelected(m.labels[0])
 	}
 
+	m.showPending()
 	m.deviceSel.Refresh()
 	m.updateStatusDot()
 	m.rebuildTray()
@@ -492,12 +502,12 @@ func (m *MainWindow) selectDevice(key string) {
 	m.snap = nil
 	m.fmtSnap = nil
 	m.lastMsg = ""
+	m.loadErr = nil
+
+	// Nothing of the previous device may stay usable.
+	m.showPending()
 
 	if key == "" {
-		m.imageP.SetContent(nil, nil, false)
-		m.ptzP.SetContent(nil, nil, false)
-		m.advP.SetContent(nil, nil, true)
-		m.format.Clear()
 		m.profileSel.Options = nil
 		m.profiles = nil
 		m.deviceSel.Refresh()
@@ -514,6 +524,55 @@ func (m *MainWindow) selectDevice(key string) {
 
 	// The device may have connected before we selected it: republish.
 	go m.app.Refresh(key)
+}
+
+// showPending explains, in every tab that has no snapshot yet, why.
+func (m *MainWindow) showPending() {
+	var message string
+
+	switch {
+	case m.selected == "":
+		message = "No device selected."
+	case !m.isConnected(m.selected):
+		message = "Disconnected"
+	case m.loadErr != nil:
+		message = fmt.Sprintf("Could not read the device: %v\nSelect it again or reconnect it to retry.", m.loadErr)
+	default:
+		message = "Loading…"
+	}
+
+	if m.snap == nil {
+		for _, p := range m.panels() {
+			p.ShowMessage(message)
+		}
+	}
+
+	if m.fmtSnap == nil {
+		m.format.ClearWithMessage(message)
+	}
+}
+
+// isConnected reports whether the device list has key as present.
+func (m *MainWindow) isConnected(key string) bool {
+	return slices.ContainsFunc(m.devices, func(d app.DeviceView) bool {
+		return d.Identity.Key == key && d.Connected && d.Status != domain.StatusDisconnected
+	})
+}
+
+func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
+	if ev.Key != m.selected {
+		return
+	}
+
+	m.loadErr = ev.Err
+
+	// With controls already up, the failure is only worth a message.
+	if m.snap != nil {
+		m.lastMsg = fmt.Sprintf("Could not read the device: %v", ev.Err)
+		m.updateFooter()
+	}
+
+	m.showPending()
 }
 
 // updateStatusDot renders the device status as dot color + truthful text
@@ -681,6 +740,7 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 
 	previous := m.snap
 	m.snap = &ev
+	m.loadErr = nil
 
 	switch {
 	case previous != nil && sameLayout(previous.Descriptors, ev.Descriptors):

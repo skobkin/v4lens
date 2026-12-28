@@ -7,6 +7,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -104,6 +105,9 @@ type ControlRenderer interface {
 	// unsettled or the user is editing; v is nil when the read failed.
 	Update(v *domain.ControlValue, unsettled bool)
 	SetDisabled(disabled bool, reason string)
+	// Detach ends the row's life: it gives up the keyboard focus it holds
+	// on canvas and writes nothing from then on.
+	Detach(canvas fyne.Canvas)
 }
 
 // newControlRenderer builds the renderer for one descriptor; values may be
@@ -154,6 +158,10 @@ type baseRenderer struct {
 	// dragging is true from a slider's first movement to its release.
 	dragging bool
 	entry    *commitEntry
+	// focusable lists the widgets of the row that can hold the focus.
+	focusable []fyne.Focusable
+	// detached rows belong to a panel that has moved on.
+	detached bool
 
 	object   fyne.CanvasObject
 	editor   fyne.Disableable
@@ -194,6 +202,15 @@ func (r *baseRenderer) Update(v *domain.ControlValue, unsettled bool) {
 	}
 
 	r.render()
+}
+
+func (r *baseRenderer) Detach(canvas fyne.Canvas) {
+	// Before the focus goes: losing it commits what was typed.
+	r.detached = true
+
+	if canvas != nil && slices.Contains(r.focusable, canvas.Focused()) {
+		canvas.Unfocus()
+	}
 }
 
 func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
@@ -237,6 +254,10 @@ func (r *baseRenderer) guard() func() {
 // commit routes a confirmed write; MODIFY_LAYOUT controls never ride the
 // coalescer — they always take the exclusive path.
 func (r *baseRenderer) commit(v domain.ControlValue) {
+	if r.detached {
+		return
+	}
+
 	if r.desc.Type != domain.TypeButton {
 		r.value, r.has = v, true
 	}
@@ -255,7 +276,7 @@ func (r *baseRenderer) offer(v domain.ControlValue) {
 		return
 	}
 
-	if r.hooks.Offer != nil {
+	if !r.detached && r.hooks.Offer != nil {
 		r.hooks.Offer(r.desc.ID, v)
 	}
 }
@@ -292,6 +313,7 @@ func buildBoolean(r *baseRenderer) fyne.CanvasObject {
 
 		r.commit(domain.NewBoolValue(r.desc.ID, on))
 	}
+	r.focusable = []fyne.Focusable{c}
 
 	return withReason(r, c)
 }
@@ -335,6 +357,8 @@ func buildMenu(r *baseRenderer) fyne.CanvasObject {
 		}
 	}
 
+	r.focusable = []fyne.Focusable{sel}
+
 	return withReason(r, sel)
 }
 
@@ -343,6 +367,7 @@ func buildButton(r *baseRenderer) fyne.CanvasObject {
 	btn.OnTapped = func() {
 		r.commit(domain.NewIntValue(r.desc.ID, domain.TypeButton, 0))
 	}
+	r.focusable = []fyne.Focusable{btn}
 
 	return withReason(r, btn)
 }
@@ -357,6 +382,7 @@ func buildString(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.SetPlaceHolder("value; Enter to apply")
 	r.entry = entry
+	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
@@ -390,6 +416,7 @@ func buildBitmask(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.SetPlaceHolder("0x00000000; Enter to apply")
 	r.entry = entry
+	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
@@ -446,6 +473,7 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.TextStyle = fyne.TextStyle{Monospace: true}
 	r.entry = entry
+	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()
@@ -481,6 +509,7 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 	// and the entry as disableable targets explicitly — an inactive control
 	// must not leave a freely editable entry next to a dead slider.
 	r.editor = disableGroup{slider, entry}
+	r.focusable = []fyne.Focusable{slider, entry}
 
 	// Fixed-width entry: wide enough for practical values, so no inner
 	// scrollbar and every row's entry shares the same edges.
@@ -521,6 +550,7 @@ func buildIntegerEntry(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.TextStyle = fyne.TextStyle{Monospace: true}
 	r.entry = entry
+	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
 		defer br.guard()()

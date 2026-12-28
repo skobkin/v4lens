@@ -21,6 +21,8 @@ const cardGap = 10
 // stack scrolls — cards are much taller than the old flat lists.
 type ControlPanel struct {
 	hooks Hooks
+	// canvas holds the focus that removed rows must give up; may be nil.
+	canvas fyne.Canvas
 
 	box       *fyne.Container
 	scroller  *container.Scroll
@@ -75,12 +77,34 @@ func (p *ControlPanel) Update(
 	}
 }
 
+// ShowMessage replaces the controls with a note, e.g. while they load.
+func (p *ControlPanel) ShowMessage(message string) {
+	p.clear()
+
+	label := widget.NewLabel(message)
+	label.Alignment = fyne.TextAlignCenter
+	label.TextStyle = fyne.TextStyle{Italic: true}
+	label.Importance = widget.LowImportance
+	label.Wrapping = fyne.TextWrapWord
+
+	p.box.Add(label)
+}
+
+// clear detaches and removes all rows.
+func (p *ControlPanel) clear() {
+	for _, r := range p.renderers {
+		r.Detach(p.canvas)
+	}
+
+	p.renderers = map[uint32]ControlRenderer{}
+	p.box.RemoveAll()
+}
+
 // SetContent rebuilds the panel from descriptors and current values.
 // Values may lack entries for write-only controls; those render editable
 // without an echo.
 func (p *ControlPanel) SetContent(descs []domain.ControlDescriptor, values map[uint32]domain.ControlValue, advanced bool) {
-	p.renderers = map[uint32]ControlRenderer{}
-	p.box.Objects = nil
+	p.clear()
 
 	if len(descs) == 0 {
 		empty := widget.NewLabel("No controls in this tab.")
