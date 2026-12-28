@@ -1,4 +1,4 @@
-# V4Lens
+# V4Lens [![build status](https://ci.skobk.in/api/badges/skobkin/v4lens/status.svg?events=push%2Ctag)](https://ci.skobk.in/repos/skobkin/v4lens)
 
 A small Linux desktop utility for V4L2 cameras and capture devices. V4Lens makes common camera controls easier to use than qv4l2 while preserving access to unfamiliar and vendor-specific controls instead of hiding them.
 
