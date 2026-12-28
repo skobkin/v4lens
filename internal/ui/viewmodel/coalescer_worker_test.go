@@ -362,3 +362,50 @@ func TestFlushTellsDroppedFromDone(t *testing.T) {
 		t.Fatalf("nothing pending: %v", err)
 	}
 }
+
+// The next write may be running before Flush looks again.
+func TestFlushSeesALostWriteOvertakenByAnother(t *testing.T) {
+	missed := 0
+
+	for range 50 {
+		started := make(chan int64, 8)
+		gate := make(chan struct{})
+		c := NewCoalescer(func(ctx context.Context, _ uint32, v domain.ControlValue) (domain.WriteResult, error) {
+			started <- v.Int
+
+			if v.Int == 1 {
+				<-ctx.Done()
+				<-gate
+
+				return domain.WriteResult{}, ctx.Err()
+			}
+
+			time.Sleep(5 * time.Millisecond)
+
+			return domain.WriteResult{}, nil
+		}, nil, time.Hour, nil)
+		c.Commit(1, intValue(1, 1))
+		<-started
+
+		flush := c.Flusher()
+		res := make(chan error, 1)
+
+		go func() { res <- flush(context.Background()) }()
+
+		time.Sleep(time.Millisecond)
+		c.Reset()
+		c.Commit(1, intValue(1, 2))
+		time.Sleep(time.Millisecond)
+		close(gate)
+
+		if err := <-res; !errors.Is(err, ErrDropped) {
+			missed++
+		}
+
+		c.Stop()
+	}
+
+	if missed > 0 {
+		t.Fatalf("Flush did not report the lost write %d times of 50", missed)
+	}
+}

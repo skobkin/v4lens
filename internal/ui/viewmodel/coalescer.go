@@ -45,8 +45,6 @@ type queuedWrite struct {
 	press bool
 	// gen is the generation the write belongs to once the worker holds it.
 	gen uint64
-	// lost marks a write cancelled before it reached the device.
-	lost bool
 }
 
 // offer is a throttled value waiting for its period to end.
@@ -315,7 +313,12 @@ func (c *Coalescer) step() bool {
 	c.active = nil
 	c.quiet = nil
 	current := w.gen == c.gen
-	w.lost = !current && err != nil
+	// Cancelled before it reached the device. Counted here: by the time a
+	// Flush looks, the next write may be running.
+	if !current && err != nil {
+		c.drops++
+	}
+
 	c.changedLocked()
 	c.mu.Unlock()
 
@@ -520,7 +523,7 @@ func (c *Coalescer) Flusher() func(ctx context.Context) error {
 
 			// A cancelled write may still reach the device: wait to see.
 			held := running != nil && c.active == running
-			dropped := c.drops != drops || (!held && running != nil && running.lost)
+			dropped := c.drops != drops
 			settled := !held && !c.busyLocked()
 			changed := c.changed
 			c.mu.Unlock()
