@@ -20,7 +20,6 @@ const messageTTL = 8 * time.Second
 // title leaves of the first, the warning shares the second with the state text.
 func (m *MainWindow) newFooter() *fyne.Container {
 	m.footerMsg = newMessageLabel()
-	m.footerMsg.SetText("Starting…")
 
 	m.warnIcon = widget.NewIcon(theme.WarningIcon())
 	m.warnIcon.Hide()

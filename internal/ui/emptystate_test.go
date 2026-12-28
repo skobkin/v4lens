@@ -1,14 +1,20 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/config"
+	"git.skobk.in/skobkin/v4lens/internal/device"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
 // visibleText joins the labels on screen below o.
@@ -85,9 +91,53 @@ func TestUnopenableCameraIsHintedNextToAWorkingOne(t *testing.T) {
 }
 
 func TestNewWindowWithoutCameraIsNotBlank(t *testing.T) {
-	f := newUIFixture(t)
+	m := newUIFixture(t).window
 
-	if got := visibleText(f.window.empty.object); !strings.Contains(got, "No camera found") {
+	if got := visibleText(m.empty.object); !strings.Contains(got, "No camera found") {
+		t.Fatalf("text = %q", got)
+	}
+
+	if m.tabs.Visible() || m.footerMsg.Text != "" {
+		t.Fatalf("tabs %t, footer %q", m.tabs.Visible(), m.footerMsg.Text)
+	}
+}
+
+// The window is created after discovery has already reported its cameras.
+func TestCamerasFoundBeforeTheWindowStartsAreNamed(t *testing.T) {
+	r := newControlRigWith(t, nil, rigCamera("Cam A"))
+	r.a.Stop()
+
+	a, err := app.New(app.Options{
+		Config:       config.NewStore(filepath.Join(t.TempDir(), "config.yaml")),
+		Profiles:     r.store,
+		ScanInterval: 10 * time.Millisecond,
+		OpenBackend: func(domain.DeviceIdentity) (device.Handle, error) {
+			return nil, os.ErrPermission
+		},
+		Roots: r.roots,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.Start()
+	t.Cleanup(a.Stop)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for len(a.Inaccessible()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the camera was not reported")
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	m := NewMainWindow(r.m.fa, a, r.m.dirs, discardLogger())
+	m.Dispatch = func(fn func()) { fn() }
+	m.Start()
+	t.Cleanup(m.stopMessageTimer)
+
+	if got := visibleText(m.empty.object); !strings.Contains(got, "Camera cannot be opened") {
 		t.Fatalf("text = %q", got)
 	}
 }

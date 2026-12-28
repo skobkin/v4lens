@@ -42,6 +42,7 @@ type controlRig struct {
 	q     chan func()
 	sys   string
 	cams  []*rigCam
+	roots device.Roots
 	// log holds the app layer's log.
 	log *syncBuffer
 }
@@ -347,7 +348,7 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 	})
 	must(err)
 
-	r.a = a
+	r.a, r.roots = a, roots
 	r.m = NewMainWindow(fa, a, platform.ForTest(func(string) string { return root }, 1234), discardLogger())
 	r.m.Dispatch = func(fn func()) { r.q <- fn }
 	r.m.windowHidden = false

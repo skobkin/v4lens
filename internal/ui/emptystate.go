@@ -27,7 +27,6 @@ func newEmptyState() *emptyState {
 
 	// The spacers center the text; a long one scrolls.
 	e.object = container.NewVScroll(container.NewVBox(widget.NewLabel(""), e.title, e.text))
-	e.show(nil)
 
 	return e
 }
