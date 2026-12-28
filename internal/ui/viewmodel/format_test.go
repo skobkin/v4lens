@@ -377,3 +377,18 @@ func TestParseFrameRate(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatVMRepickingActiveFormatKeepsOffListSize(t *testing.T) {
+	inputs, formats, active := testCaps()
+	active.FourCC, active.Width, active.Height = "UYVY", 1000, 500
+
+	vm := NewFormatVM(inputs, formats, active, true, nil, nil)
+
+	if err := vm.SelectFormat("UYVY"); err != nil {
+		t.Fatal(err)
+	}
+
+	if vm.Dirty() {
+		t.Fatalf("re-picking the format staged %+v", vm.Staged())
+	}
+}

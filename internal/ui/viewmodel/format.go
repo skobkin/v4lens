@@ -115,9 +115,7 @@ func (vm *FormatVM) SelectInput(idx uint32) {
 		return
 	}
 
-	// The active size stays even when the device does not list it.
-	if vm.staged.FourCC == vm.Active.FourCC &&
-		vm.staged.Width == vm.Active.Width && vm.staged.Height == vm.Active.Height {
+	if vm.stagesActiveSize() {
 		return
 	}
 
@@ -147,6 +145,10 @@ func (vm *FormatVM) SelectFormat(cc domain.FOURCC) error {
 
 	vm.staged.FourCC = cc
 
+	if vm.stagesActiveSize() {
+		return nil
+	}
+
 	if len(spec.Sizes) == 0 {
 		vm.staged.Width, vm.staged.Height = vm.Active.Width, vm.Active.Height
 
@@ -158,6 +160,13 @@ func (vm *FormatVM) SelectFormat(cc domain.FOURCC) error {
 	}
 
 	return nil
+}
+
+// stagesActiveSize reports that the active format and size are staged; they
+// stand even when the device does not list them.
+func (vm *FormatVM) stagesActiveSize() bool {
+	return vm.staged.FourCC == vm.Active.FourCC &&
+		vm.staged.Width == vm.Active.Width && vm.staged.Height == vm.Active.Height
 }
 
 func supportsSize(spec *domain.FormatDesc, w, h uint32) bool {
