@@ -26,7 +26,7 @@ type Handle struct {
 func NewHandle(node string) (*Handle, error) {
 	file, err := os.OpenFile(node, os.O_RDWR, 0) //nolint:gosec // V4L2 device node path from sysfs discovery
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", node, err)
+		return nil, wrapBusy(fmt.Errorf("open %s: %w", node, err))
 	}
 
 	return &Handle{node: node, file: file, descs: map[uint32]domain.ControlDescriptor{}}, nil
@@ -221,13 +221,16 @@ func supportsTimePerFrame(fd uintptr) bool {
 	return err == nil && parm.CapTimePerFrame
 }
 
+// openNode is os.OpenFile, replaceable by tests.
+var openNode = os.OpenFile
+
 // ClassifyNode opens the node briefly and classifies its role for
 // discovery (capture single-planar/MPLANE, metadata, other). The fd is
 // closed before returning — discovery never keeps device fds open.
 func ClassifyNode(node string) (device.NodeClass, error) {
-	file, err := os.OpenFile(node, os.O_RDWR, 0) //nolint:gosec // brief QUERYCAP open of the discovered node
+	file, err := openNode(node, os.O_RDWR, 0)
 	if err != nil {
-		return device.NodeClass{}, fmt.Errorf("classify %s: %w", node, err)
+		return device.NodeClass{}, wrapBusy(fmt.Errorf("classify %s: %w", node, err))
 	}
 
 	defer func() { _ = file.Close() }()
