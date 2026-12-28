@@ -83,6 +83,7 @@ func (p *profileActions) write(key, name string, choose bool) {
 	m := p.m
 	picks := m.app.Picks(key)
 	save := m.app.BeginSave(key, name)
+	end := m.beginWork()
 
 	start := func() {
 		go func() {
@@ -90,6 +91,7 @@ func (p *profileActions) write(key, name string, choose bool) {
 
 			m.dispatch(func() {
 				p.written(key, name, choose && m.app.Picks(key) == picks, unread, err)
+				end()
 			})
 		}()
 	}
@@ -191,10 +193,14 @@ func (p *profileActions) askRename(key, old, typed, problem string) {
 			return
 		}
 
+		end := m.beginWork()
+
 		m.files(func() {
 			err := m.app.RenameProfile(key, old, name)
 
 			m.dispatch(func() {
+				defer end()
+
 				switch {
 				case errors.Is(err, profile.ErrExists):
 					p.askRename(key, old, name, "A profile named "+quoted(name)+" already exists.")
@@ -223,6 +229,8 @@ func (p *profileActions) setDefault() {
 		return
 	}
 
+	end := m.beginWork()
+
 	m.files(func() {
 		target := name
 		if def := m.app.DefaultProfile(key); def != "" && m.app.ListedName(key, def) == name {
@@ -232,6 +240,8 @@ func (p *profileActions) setDefault() {
 		err := m.app.SetDefaultProfile(key, target)
 
 		m.dispatch(func() {
+			defer end()
+
 			if err != nil {
 				m.reportError(key, err, true)
 			}
@@ -256,10 +266,14 @@ func (p *profileActions) remove() {
 			return
 		}
 
+		end := m.beginWork()
+
 		m.files(func() {
 			err := m.app.DeleteProfile(key, name)
 
 			m.dispatch(func() {
+				defer end()
+
 				switch {
 				case err != nil:
 					m.reportError(key, err, true)

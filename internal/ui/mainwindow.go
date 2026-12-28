@@ -121,6 +121,11 @@ type MainWindow struct {
 	ctrlErr, fmtErr error
 	lastMsg         string
 	msgIsError      bool
+	// unfinished counts the saves and file changes on their way, which Quit
+	// gives quitWait to finish.
+	unfinished       int
+	quitting, closed bool
+	quitWait         time.Duration
 }
 
 // NewMainWindow builds the window (not yet subscribed to events). dirs
@@ -134,6 +139,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.files = new(fileQueue).add
 	m.notify = fa.SendNotification
 	m.msgTTL = messageTTL
+	m.quitWait = quitWait
 	m.windowHidden = true
 
 	m.statusDot = newStatusDot()
@@ -342,15 +348,52 @@ func (m *MainWindow) onQuit() {
 	m.quit()
 }
 
-// quit tears the whole application down. A pending update download is
+// quitWait bounds how long Quit waits for a save or a file change.
+const quitWait = 2 * time.Second
+
+// beginWork counts work that Quit waits for; end is called on the UI
+// goroutine once it is done.
+func (m *MainWindow) beginWork() (end func()) {
+	m.unfinished++
+
+	return func() {
+		m.unfinished--
+
+		if m.unfinished == 0 && m.quitting {
+			m.finishQuit()
+		}
+	}
+}
+
+// quit closes the windows and tears the application down, once the work under
+// way is done. The UI goroutine is not blocked meanwhile: that work needs it.
+func (m *MainWindow) quit() {
+	m.quitting = true
+	m.onClose()
+
+	if m.unfinished == 0 {
+		m.finishQuit()
+
+		return
+	}
+
+	time.AfterFunc(m.quitWait, func() { m.dispatch(m.finishQuit) })
+}
+
+// finishQuit tears the whole application down. A pending update download is
 // canceled and a running installation is waited for, so the executable is
 // never left half replaced.
-func (m *MainWindow) quit() {
+func (m *MainWindow) finishQuit() {
+	if m.closed {
+		return
+	}
+
+	m.closed = true
+
 	if m.unsub != nil {
 		m.unsub()
 	}
 
-	m.onClose()
 	m.stopCoalescer()
 
 	m.stopMessageTimer()

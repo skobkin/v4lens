@@ -128,6 +128,8 @@ func (p *PreferencesWindow) apply() {
 	toFile, checkUpdates := p.logToFile.Checked, p.checkUpdates.Checked
 	level := p.logLevel.Selected
 
+	end := m.beginWork()
+
 	m.files(func() {
 		var entryErr error
 		if writeEntry {
@@ -149,6 +151,8 @@ func (p *PreferencesWindow) apply() {
 		saveErr := m.app.UpdatePrefs(prefs)
 
 		m.dispatch(func() {
+			defer end()
+
 			if m.setLogLevel != nil && level != "" {
 				m.setLogLevel(level)
 			}
