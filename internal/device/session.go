@@ -213,6 +213,11 @@ func (s *Session) BeginMutation(ctx context.Context, name string) (*Mutation, er
 		return nil, ErrSessionClosed
 	}
 
+	// The select below would still pick the send now and then.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	req := mutReq{granted: make(chan *Mutation, 1), abandoned: make(chan struct{})}
 
 	select {
