@@ -42,7 +42,7 @@ type MainWindow struct {
 
 	deviceSel   *widget.Select
 	statusDot   *statusDot
-	statusText  *widget.Label
+	statusText  *statusLabel
 	profileSel  *widget.Select
 	defaultMark *fyne.Container
 	saveBtn     *widget.Button
@@ -59,7 +59,7 @@ type MainWindow struct {
 	// actionable message or the resting dirty warning on the right.
 	footerBar    *fyne.Container
 	profileStar  *widget.Icon
-	profileTitle *widget.Label
+	profileTitle *cappedLabel
 	profileState *widget.Label
 	warnIcon     *widget.Icon
 	warnText     *widget.Label
@@ -129,7 +129,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.windowHidden = true
 
 	m.statusDot = newStatusDot()
-	m.statusText = widget.NewLabel("")
+	m.statusText = newStatusLabel()
 
 	m.deviceSel = widget.NewSelect(nil, m.onDeviceSelected)
 	m.deviceSel.PlaceHolder = "No device"
@@ -176,7 +176,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.profileStar = widget.NewIcon(theme.NewWarningThemedResource(resources.StarIcon))
 	m.profileStar.Hide()
 
-	m.profileTitle = widget.NewLabel("")
+	m.profileTitle = newCappedLabel(titleMaxWidth)
 	m.profileTitle.TextStyle = fyne.TextStyle{Bold: true}
 
 	m.profileState = widget.NewLabel("")
