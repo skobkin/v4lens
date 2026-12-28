@@ -182,3 +182,20 @@ func TestLayoutChangeRebuildsThePanel(t *testing.T) {
 		t.Fatal("a changed range must rebuild the control")
 	}
 }
+
+func TestNextEditClearsTheLastMessage(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	r.m.lastMsg = "Profile \"Desk\" applied."
+	r.m.updateFooter()
+
+	release := r.cams[0].hold(t)
+
+	drag(r.slider(idBright), 60)
+
+	if got := r.m.footerMsg.Text; got != "1 write(s) in flight" {
+		t.Fatalf("footer = %q", got)
+	}
+
+	release()
+	r.settle()
+}
