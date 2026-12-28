@@ -168,8 +168,8 @@ func (s *Session) drain() {
 }
 
 // Do queues a short op (single read/write/query). Ops run FIFO; while an
-// exclusive mutation is active they wait for it to finish. Stopping the
-// session releases ops that have not started yet.
+// exclusive mutation is active they wait for it to finish. Cancelling ctx or
+// stopping the session releases only ops that have not started yet.
 func (s *Session) Do(ctx context.Context, op func(Handle) error) error {
 	if s.IsClosed() {
 		return ErrSessionClosed
@@ -187,22 +187,25 @@ func (s *Session) Do(ctx context.Context, op func(Handle) error) error {
 		return ErrSessionClosed
 	}
 
+	var gaveUp error
+
 	select {
 	case err := <-q.reply:
 
 		return err
 	case <-ctx.Done():
-
-		return ctx.Err()
+		gaveUp = ctx.Err()
 	case <-s.done:
-		if q.claimed.CompareAndSwap(false, true) {
-			return ErrSessionClosed
-		}
-
-		// Already running (or answered): wait, since op writes to the
-		// caller's variables.
-		return <-q.reply
+		gaveUp = ErrSessionClosed
 	}
+
+	if q.claimed.CompareAndSwap(false, true) {
+		return gaveUp
+	}
+
+	// Already running (or answered): wait, since op writes to the caller's
+	// variables and may have changed the device.
+	return <-q.reply
 }
 
 // BeginMutation waits for exclusive mutation ownership. While the returned

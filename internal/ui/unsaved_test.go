@@ -108,3 +108,23 @@ func TestSaveSurvivesALaterPick(t *testing.T) {
 		return r.storedBrightness("P1") == 90 && r.cams[0].value(idBright) == 62
 	})
 }
+
+// A write already in the driver lands whatever is picked afterwards.
+func TestSaveStoresAnEditThatReachedTheCamera(t *testing.T) {
+	r := pickedP1(t)
+	release := r.cams[0].hold(t)
+	drag(r.slider(idBright), 80)
+	r.until("the write is in the driver", func() bool { return r.lastWritten(idBright) == 80 })
+	r.m.saveBtn.OnTapped()
+	r.m.profileSel.SetSelected("P2")
+	r.drain(50 * time.Millisecond)
+	release()
+	r.until("saved and applied", func() bool {
+		return r.storedBrightness("P1") == 80 && r.cams[0].value(idBright) == 62
+	})
+	r.drain(200 * time.Millisecond)
+
+	if footerHas(r, "Not saved") || dialogs(r.m) != 0 {
+		t.Fatalf("footer %q, %d dialogs", r.m.footerMsg.Text, dialogs(r.m))
+	}
+}
