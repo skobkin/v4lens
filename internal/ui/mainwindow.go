@@ -67,7 +67,7 @@ type MainWindow struct {
 	profileState *widget.Label
 	warnIcon     *widget.Icon
 	warnText     *widget.Label
-	footerMsg    *widget.Label
+	footerMsg    *messageLabel
 	// msgTTL is how long a footer message that is no error stays.
 	msgTTL   time.Duration
 	msgTimer *time.Timer
@@ -201,7 +201,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		container.NewHBox(
 			// Fixed width so the camera name is readable instead of clipped
 			// to the select's minimum size.
-			withFixedWidth(260, m.deviceSel),
+			withFixedWidth(220, m.deviceSel),
 			m.statusDot,
 			m.statusText,
 		))

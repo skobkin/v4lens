@@ -16,12 +16,11 @@ import (
 // messageTTL is how long a footer message that is no error stays.
 const messageTTL = 8 * time.Second
 
-// newFooter builds the state bar. The message gets the width the two sides
-// leave, so that it is never cut to nothing.
+// newFooter builds the state bar in two rows: the message has what the profile
+// title leaves of the first, the warning shares the second with the state text.
 func (m *MainWindow) newFooter() *fyne.Container {
-	m.footerMsg = widget.NewLabel("Starting…")
-	m.footerMsg.Truncation = fyne.TextTruncateEllipsis
-	m.footerMsg.Alignment = fyne.TextAlignTrailing
+	m.footerMsg = newMessageLabel()
+	m.footerMsg.SetText("Starting…")
 
 	m.warnIcon = widget.NewIcon(theme.WarningIcon())
 	m.warnIcon.Hide()
@@ -29,14 +28,17 @@ func (m *MainWindow) newFooter() *fyne.Container {
 	m.warnText = widget.NewLabel("Camera settings differ from saved profile")
 	m.warnText.Hide()
 
-	left := container.NewHBox(m.profileStar, container.NewVBox(m.profileTitle, m.profileState))
-	right := container.NewHBox(m.warnIcon, m.warnText)
+	warning := container.NewHBox(m.warnIcon, m.warnText)
+	rows := container.NewVBox(
+		container.NewBorder(nil, nil, m.profileTitle, nil, m.footerMsg),
+		container.NewBorder(nil, nil, m.profileState, warning),
+	)
 
 	// The hint has its own row: beside the warning it would widen the window.
 	return container.NewVBox(
 		widget.NewSeparator(),
 		container.NewBorder(nil, nil, nil, m.accessHint),
-		container.NewBorder(nil, nil, left, right, m.footerMsg),
+		container.NewBorder(nil, nil, m.profileStar, nil, rows),
 	)
 }
 
