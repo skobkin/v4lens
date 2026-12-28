@@ -30,10 +30,12 @@ func (m *MainWindow) newFooter() *fyne.Container {
 	m.warnText.Hide()
 
 	left := container.NewHBox(m.profileStar, container.NewVBox(m.profileTitle, m.profileState))
-	right := container.NewHBox(m.accessHint, m.warnIcon, m.warnText)
+	right := container.NewHBox(m.warnIcon, m.warnText)
 
+	// The hint has its own row: beside the warning it would widen the window.
 	return container.NewVBox(
 		widget.NewSeparator(),
+		container.NewBorder(nil, nil, nil, m.accessHint),
 		container.NewBorder(nil, nil, left, right, m.footerMsg),
 	)
 }

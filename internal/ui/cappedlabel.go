@@ -10,6 +10,8 @@ import (
 const (
 	statusMaxWidth = 140
 	titleMaxWidth  = 260
+	// statusPopupWidth is where the full status text wraps.
+	statusPopupWidth = 360
 )
 
 // cappedLabel is as wide as its text up to max, and cut with an ellipsis
@@ -58,5 +60,12 @@ func (l *statusLabel) Tapped(*fyne.PointEvent) {
 	}
 
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(l)
-	widget.ShowPopUpAtPosition(widget.NewLabel(l.Text), c, pos.AddXY(0, l.Size().Height))
+	full := widget.NewLabel(l.Text)
+	full.Wrapping = fyne.TextWrapWord
+
+	popup := widget.NewPopUp(full, c)
+	popup.ShowAtPosition(pos.AddXY(0, l.Size().Height))
+	// The height a wrapped text needs is known once it has its width.
+	popup.Resize(fyne.NewSize(statusPopupWidth, popup.MinSize().Height))
+	popup.Resize(fyne.NewSize(statusPopupWidth, popup.MinSize().Height))
 }

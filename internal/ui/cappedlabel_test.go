@@ -6,7 +6,9 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
+	"git.skobk.in/skobkin/v4lens/internal/app"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
@@ -46,6 +48,16 @@ func TestStatusTextDoesNotWidenTheWindow(t *testing.T) {
 	if !strings.Contains(overlayText(m), m.statusText.Text) || !strings.Contains(m.statusText.Text, "wireplumber") {
 		t.Fatalf("full text = %q", overlayText(m))
 	}
+
+	// The popup wraps the text instead of running out of the window.
+	top := m.win.Canvas().Overlays().Top()
+	for _, o := range test.LaidOutObjects(top) {
+		if l, ok := o.(*widget.Label); ok {
+			if w := l.Size().Width; w > defaultWidth/2 || w < 100 {
+				t.Fatalf("popup text width = %v", w)
+			}
+		}
+	}
 }
 
 func TestLongProfileNameDoesNotWidenTheWindow(t *testing.T) {
@@ -58,7 +70,10 @@ func TestLongProfileNameDoesNotWidenTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m.onEvent(f.deviceEventWith(true, domain.StatusPossibleUse, strings.Repeat("firefox ", 20)))
+	// With every footer item on show: a long title, the warning and the hint.
+	ev := f.deviceEventWith(true, domain.StatusPossibleUse, strings.Repeat("firefox ", 20))
+	ev.Inaccessible = []app.InaccessibleCamera{{Name: "Cam B", Node: "/dev/video2"}}
+	m.onEvent(ev)
 	m.setProfile(name)
 	m.onEvent(controlSnapshot())
 	m.onEvent(formatSnapshot())
@@ -67,6 +82,10 @@ func TestLongProfileNameDoesNotWidenTheWindow(t *testing.T) {
 	snap := controlSnapshot()
 	snap.Values[idBright] = domain.NewIntValue(idBright, domain.TypeInteger, 9)
 	m.onEvent(snap)
+
+	if !m.warnText.Visible() || !m.accessHint.Visible() {
+		t.Fatalf("warning %t, hint %t", m.warnText.Visible(), m.accessHint.Visible())
+	}
 
 	if w := m.win.Content().MinSize().Width; w > defaultWidth {
 		t.Fatalf("window min width = %v", w)

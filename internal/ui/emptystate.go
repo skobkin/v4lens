@@ -100,6 +100,9 @@ func (m *MainWindow) showAccess() {
 // showAccessDetails is the footer hint's action.
 func (m *MainWindow) showAccessDetails() {
 	text := widget.NewLabel(accessDetails(m.inaccessible))
+	text.Wrapping = fyne.TextWrapWord
 
-	dialog.ShowCustom("Cameras that cannot be opened", "Close", text, m.win)
+	d := dialog.NewCustom("Cameras that cannot be opened", "Close", container.NewVScroll(text), m.win)
+	d.Resize(fyne.NewSize(520, 300))
+	d.Show()
 }
