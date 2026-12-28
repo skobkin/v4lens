@@ -279,3 +279,26 @@ func TestSuspendAfterStreamFailure(t *testing.T) {
 
 	op.waitOpened(t)
 }
+
+// Stop and suspend retire a generation under the lock before they close its
+// channel; a stream that opens in between has no owner left.
+func TestStreamOpenedForRetiredGenerationIsReleased(t *testing.T) {
+	op := newFakeOpener()
+	p := NewPipeline("dev-key", op.open, nil)
+	stop := make(chan struct{})
+
+	defer p.wg.Wait()
+	defer close(stop)
+
+	p.gen = 1 // generation 1, no longer active
+
+	p.run(context.Background(), 1, stop, testConfig)
+
+	if !op.waitOpened(t).stopped.Load() {
+		t.Fatal("the unowned stream was not released")
+	}
+
+	if p.stream != nil {
+		t.Fatal("the pipeline adopted a stream of a retired generation")
+	}
+}

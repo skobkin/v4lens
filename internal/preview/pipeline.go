@@ -280,14 +280,14 @@ func (p *Pipeline) run(ctx context.Context, gen int, stop chan struct{}, cfg dom
 
 	p.mu.Lock()
 
-	select {
-	case <-stop: // suspended/stopped while the fd was being set up
+	// Suspended or stopped while the fd was being set up. The stop channel is
+	// closed only after the lock is dropped, so it cannot be the test.
+	if gen != p.gen || !p.active {
 		p.mu.Unlock()
 
 		_ = st.Stop()
 
 		return
-	default:
 	}
 
 	p.stream = st
