@@ -135,7 +135,7 @@ func (m *MainWindow) buildTrayPreviewItem() *fyne.MenuItem {
 		for _, key := range connected {
 			k := key
 
-			children = append(children, fyne.NewMenuItem(m.displayName(k), func() { m.previewDevice(k) }))
+			children = append(children, fyne.NewMenuItem(trayLabel(m.displayName(k)), func() { m.previewDevice(k) }))
 		}
 
 		item.ChildMenu = fyne.NewMenu("", children...)
@@ -149,7 +149,7 @@ func (m *MainWindow) buildTrayPreviewItem() *fyne.MenuItem {
 func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 	key := d.Identity.Key
 
-	item := fyne.NewMenuItemWithIcon(m.displayName(key), theme.NewThemedResource(resources.CameraIcon), nil)
+	item := fyne.NewMenuItemWithIcon(trayLabel(m.displayName(key)), theme.NewThemedResource(resources.CameraIcon), nil)
 
 	names := m.lib.names[key]
 
@@ -168,7 +168,7 @@ func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 	for _, name := range names {
 		n := name
 
-		child := fyne.NewMenuItem(n, func() { m.applyProfileFromTray(key, n) })
+		child := fyne.NewMenuItem(trayLabel(n), func() { m.applyProfileFromTray(key, n) })
 		child.Checked = def == n
 
 		children = append(children, child)
@@ -265,6 +265,13 @@ func (m *MainWindow) connectedDeviceKeys() []string {
 	}
 
 	return keys
+}
+
+// trayLabel keeps a name as typed in a D-Bus menu, where a single underscore
+// marks the next letter as a mnemonic and is not shown. Neither Fyne nor the
+// tray library escapes it.
+func trayLabel(name string) string {
+	return strings.ReplaceAll(name, "_", "__")
 }
 
 // displayName is deviceName, falling back to the key.

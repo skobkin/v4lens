@@ -261,3 +261,36 @@ func TestAPickThatMatchesNoCameraResyncsTheSelector(t *testing.T) {
 		t.Fatalf("selector %q, want %q", m.deviceSel.Selected, want)
 	}
 }
+
+// Tray hosts read a single underscore as a mnemonic marker and drop it.
+func TestTrayNamesKeepTheirUnderscores(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam_A"), rigCamera("Cam_B"))
+	r.save(r.m.selected, brightProfile("a_b", 61))
+	r.m.refreshProfiles()
+	r.until("listed", func() bool { return len(r.m.profileSel.Options) == 1 })
+
+	var labels []string
+
+	var walk func(*fyne.Menu)
+
+	walk = func(m *fyne.Menu) {
+		for _, it := range m.Items {
+			labels = append(labels, it.Label)
+
+			if it.ChildMenu != nil {
+				walk(it.ChildMenu)
+			}
+		}
+	}
+	walk(r.m.buildTrayMenu())
+
+	for _, want := range []string{"Cam__A", "Cam__B", "a__b"} {
+		if !slices.Contains(labels, want) {
+			t.Errorf("no %q in %q", want, labels)
+		}
+	}
+
+	if slices.Contains(labels, "Cam_A") || r.m.deviceSel.Selected != "Cam_A" {
+		t.Errorf("labels %q, selector %q", labels, r.m.deviceSel.Selected)
+	}
+}
