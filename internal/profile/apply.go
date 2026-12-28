@@ -479,18 +479,19 @@ func (a *Applier) aggregate(res *ApplyResult) {
 		}
 	}
 
-	if res.Capture.Attempted {
-		switch res.Capture.Status {
-		case StepApplied:
-			applied++
-		case StepSkipped:
-			// An attempted-but-skipped capture (EBUSY from an external
-			// owner) is requested state that did not get applied — the
-			// result is honestly partial.
-			failed++
-		case StepFailed:
-			failed++
-		}
+	switch {
+	case res.Capture.Status == StepFailed:
+		// Also when the transaction was never attempted, e.g. the current
+		// configuration could not be read.
+		failed++
+	case !res.Capture.Attempted:
+	case res.Capture.Status == StepApplied:
+		applied++
+	default:
+		// An attempted-but-skipped capture (EBUSY from an external owner)
+		// is requested state that did not get applied — the result is
+		// honestly partial.
+		failed++
 	}
 
 	switch {

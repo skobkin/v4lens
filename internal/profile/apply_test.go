@@ -449,3 +449,37 @@ func TestApplyInactiveControlIsSkipped(t *testing.T) {
 		t.Fatalf("steps = %+v", res.Steps)
 	}
 }
+
+// unreadableCapture cannot report its capture configuration.
+type unreadableCapture struct{ device.Handle }
+
+func (unreadableCapture) ActiveCaptureConfig(context.Context) (domain.CaptureConfig, error) {
+	return domain.CaptureConfig{}, errors.New("injected read failure")
+}
+
+func TestApplyUnreadableCaptureIsAFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		controls []ControlSetting
+		want     Status
+	}{
+		"capture only":     {want: StatusTotalFailure},
+		"capture+controls": {controls: []ControlSetting{controlSetting(0x00980900, "Brightness", domain.TypeInteger, 10)}, want: StatusPartial},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, plain := fakeCam(nil)
+			defer func() { _ = b.Close() }()
+			defer plain.Stop()
+
+			sess := device.NewSession(unreadableCapture{plain.Handle()}, nil)
+			defer sess.Stop()
+
+			p := &Profile{Name: "P", Controls: tc.controls, Capture: &domain.CaptureConfig{FourCC: "UYVY", Width: 640, Height: 480}}
+
+			res := NewApplier(nil).Apply(context.Background(), sess, "x", p, nil)
+
+			if res.Status != tc.want || res.Capture.Attempted || res.Capture.Status != StepFailed {
+				t.Fatalf("status = %v (%+v)", res.Status, res)
+			}
+		})
+	}
+}
