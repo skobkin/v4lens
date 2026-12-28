@@ -388,7 +388,8 @@ func TestApplyContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
 
-	time.Sleep(2 * time.Millisecond)
+	// The expiry timer can run late on a loaded machine.
+	<-ctx.Done()
 
 	p := &Profile{
 		Name:  "P",
