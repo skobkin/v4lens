@@ -756,7 +756,6 @@ func (m *MainWindow) onProfileSelected(option string) {
 	m.chooseProfile(option)
 }
 
-// showOverflow opens the overflow menu dialog.
 // showPreferences opens the preferences window (overflow menu and tray).
 func (m *MainWindow) showPreferences() {
 	m.prefsWin = NewPreferencesWindow(m.fa, m.app)
@@ -766,26 +765,40 @@ func (m *MainWindow) showPreferences() {
 // showOverflow opens the profile/preference action menu right under the
 // ⋮ button. Tapping an item dismisses the popup automatically.
 func (m *MainWindow) showOverflow() {
-	apply := fyne.NewMenuItem("Apply selected profile now", func() {
-		m.resetCoalescer()
-		m.actions.applyNow(m.selected, m.profileName)
-	})
-	apply.Disabled = !m.connected
-
-	menu := fyne.NewMenu("",
-		apply,
-		fyne.NewMenuItem("Save profile as…", m.actions.saveAs),
-		fyne.NewMenuItem("Rename profile…", m.actions.rename),
-		fyne.NewMenuItem("Set selected as default", m.actions.setDefault),
-		fyne.NewMenuItem("Delete profile…", m.actions.remove),
-		fyne.NewMenuItem("Preferences…", m.showPreferences),
-		fyne.NewMenuItem("Check for updates…", m.checkForUpdates),
-	)
-
-	popup := widget.NewPopUpMenu(menu, m.win.Canvas())
+	popup := widget.NewPopUpMenu(m.overflowMenu(), m.win.Canvas())
 
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(m.moreBtn)
 	popup.ShowAtPosition(pos.Add(fyne.NewPos(0, m.moreBtn.Size().Height)))
+}
+
+// overflowMenu is built at every opening, with what does not apply disabled.
+func (m *MainWindow) overflowMenu() *fyne.Menu {
+	item := func(label string, enabled bool, action func()) *fyne.MenuItem {
+		it := fyne.NewMenuItem(label, action)
+		it.Disabled = !enabled
+
+		return it
+	}
+
+	chosen := m.profileName != ""
+
+	defaultLabel := "Set selected as default"
+	if m.isDefaultSelected() {
+		defaultLabel = "Clear default"
+	}
+
+	return fyne.NewMenu("",
+		item("Apply selected profile now", m.connected && chosen, func() {
+			m.resetCoalescer()
+			m.actions.applyNow(m.selected, m.profileName)
+		}),
+		item("Save profile as…", m.connected, m.actions.saveAs),
+		item("Rename profile…", chosen, m.actions.rename),
+		item(defaultLabel, chosen, m.actions.setDefault),
+		item("Delete profile…", chosen, m.actions.remove),
+		item("Preferences…", true, m.showPreferences),
+		item("Check for updates…", true, m.checkForUpdates),
+	)
 }
 
 // ---- snapshots ----
