@@ -71,6 +71,7 @@ func newUIFixture(t *testing.T) *uiFixture {
 
 	sync := func(fn func()) { fn() }
 	m.Dispatch = sync
+	m.files = sync
 
 	// The format tab receives dispatches from query goroutines; park them
 	// until the test drains them on the test goroutine.

@@ -138,6 +138,7 @@ func TestTrayMenuDefaultProfileChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	m.refreshProfiles()
 	menu = m.buildTrayMenu()
 	devItem = menu.Items[3]
 

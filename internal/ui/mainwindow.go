@@ -92,15 +92,20 @@ type MainWindow struct {
 	// upd is the update-check and self-update state (D020).
 	upd updateState
 
+	// files runs file work off the UI goroutine; tests run it in place.
+	files func(job func())
+
 	// UI state lives only on the dispatch/UI goroutine — no locks.
 	devices     []app.DeviceView
 	labels      []string
 	selected    string
-	profiles    []string
 	profileName string
-	snap        *app.ControlsSnapshot
-	fmtSnap     *app.FormatSnapshot
-	coalescer   *viewmodel.Coalescer
+	lib         profileLibrary
+	// traySig describes the tray menu last published.
+	traySig   string
+	snap      *app.ControlsSnapshot
+	fmtSnap   *app.FormatSnapshot
+	coalescer *viewmodel.Coalescer
 	// connected is the selected device's presence at the last update.
 	connected bool
 	// ctrlErr and fmtErr are why the parts of the selected device's snapshot
@@ -117,6 +122,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	// "V4Lens dev").
 	windowTitle := buildinfo.AppName + " " + buildinfo.Version
 	m := &MainWindow{fa: fa, app: a, dirs: dirs, log: log, win: fa.NewWindow(windowTitle)}
+	m.files = new(fileQueue).add
 
 	m.statusDot = newStatusDot()
 	m.statusText = widget.NewLabel("")
@@ -426,6 +432,7 @@ func (m *MainWindow) onEvent(ev app.Event) {
 		m.onApplyFinished(e)
 	case app.PrefsChanged:
 		m.applyUpdateCheckSetting(e.Prefs.CheckUpdates)
+		m.refreshProfiles()
 		m.updateFooter()
 		m.rebuildTray()
 	case app.ActivationRequested:
@@ -459,6 +466,13 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.updateConnection()
 	m.syncDeviceSelector()
 	m.updateStatusDot()
+
+	// An apply may have finished without its event reaching the window.
+	if m.profileName == "" && m.selected != "" {
+		m.profileName = m.app.CurrentProfile(m.selected)
+	}
+
+	m.refreshProfiles()
 	m.rebuildTray()
 	m.applyTrayIcon()
 }
@@ -507,6 +521,11 @@ func (m *MainWindow) selectDevice(key string) {
 	m.selected = key
 	m.syncDeviceSelector()
 	m.profileName = ""
+	if key != "" {
+		m.profileName = m.app.CurrentProfile(key)
+	}
+
+	m.syncProfileSelector()
 	m.snap = nil
 	m.fmtSnap = nil
 	m.lastMsg = ""
@@ -517,8 +536,6 @@ func (m *MainWindow) selectDevice(key string) {
 	m.updateConnection()
 
 	if key == "" {
-		m.profileSel.Options = nil
-		m.profiles = nil
 		m.updateStatusDot()
 		m.updateFooter()
 
@@ -563,7 +580,8 @@ func (m *MainWindow) updateConnection() {
 func (m *MainWindow) updateActions() {
 	setEnabled(m.saveBtn, m.connected)
 	setEnabled(m.previewBtn, m.connected && m.preview != nil)
-	setEnabled(m.profileSel, m.connected)
+	// Profiles of a camera that is away can still be picked and managed.
+	setEnabled(m.profileSel, m.connected || (m.selected != "" && len(m.lib.names[m.selected]) > 0))
 }
 
 // showPending explains, in every tab that has no snapshot yet, why.
@@ -712,31 +730,6 @@ func holderLabel(d app.DeviceView) string {
 	return d.Status.String() + " · held open by " + d.Holder + " (best-effort)"
 }
 
-// refreshProfiles reloads the profile list and the default marker.
-func (m *MainWindow) refreshProfiles() {
-	if m.selected == "" {
-		return
-	}
-
-	names, err := m.app.Profiles(m.selected)
-	if err != nil {
-		m.log.Warn("profile list failed", "device", m.selected, "err", err)
-		names = nil
-	}
-
-	m.profiles = names
-	m.profileSel.Options = names
-
-	// Keep the selection stable through refreshes; echo-free.
-	if m.profileName != "" {
-		m.profileSel.SetSelected(m.profileName)
-	}
-
-	m.profileSel.Refresh()
-	m.updateDefaultMark()
-	m.updateFooter()
-}
-
 // onProfilesChanged follows a profile operation. The device is read again,
 // so the modified state compares against what it reports now.
 func (m *MainWindow) onProfilesChanged() {
@@ -750,13 +743,18 @@ func (m *MainWindow) onProfilesChanged() {
 // updateDefaultMark shows the star marker only while the selected profile
 // is the device's default.
 func (m *MainWindow) updateDefaultMark() {
-	if m.profileName != "" && m.profileName == m.app.DefaultProfile(m.selected) {
+	if m.isDefaultSelected() {
 		m.defaultMark.Show()
 
 		return
 	}
 
 	m.defaultMark.Hide()
+}
+
+// isDefaultSelected reports whether the selected profile is the default.
+func (m *MainWindow) isDefaultSelected() bool {
+	return m.profileName != "" && m.profileName == m.lib.defaults[m.selected]
 }
 
 // onProfileSelected applies the chosen profile (the picker is an action,
@@ -770,13 +768,7 @@ func (m *MainWindow) onProfileSelected(option string) {
 		return
 	}
 
-	m.profileName = option
-	m.updateDefaultMark()
-
-	// Selection IS application (UI_UX profile picker); pending manual
-	// writes are invalidated first.
-	m.resetCoalescer()
-	m.actions.applyNow(m.selected, option)
+	m.chooseProfile(option)
 }
 
 // showOverflow opens the overflow menu dialog.
@@ -934,7 +926,15 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 	}
 
 	if ev.Key != m.selected {
+		m.refreshProfiles()
+
 		return
+	}
+
+	if ev.Result.Status != profile.StatusTotalFailure {
+		m.profileName = ev.Result.Profile
+		m.syncProfileSelector()
+		m.updateDefaultMark()
 	}
 
 	switch ev.Result.Status {
@@ -1257,7 +1257,7 @@ func (m *MainWindow) updateFooter() {
 		m.warnIcon.Hide()
 	}
 
-	if m.selected != "" && m.profileName != "" && m.profileName == m.app.DefaultProfile(m.selected) {
+	if m.isDefaultSelected() {
 		m.profileStar.Show()
 	} else {
 		m.profileStar.Hide()
@@ -1271,8 +1271,8 @@ func (m *MainWindow) profileDiffs() int {
 		return -1
 	}
 
-	p, err := m.app.ProfileStore().Load(m.selected, m.profileName)
-	if err != nil {
+	p := m.currentProfile()
+	if p == nil {
 		return -1
 	}
 

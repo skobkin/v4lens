@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -34,7 +37,33 @@ func (m *MainWindow) rebuildTray() {
 		return
 	}
 
-	m.tray.SetSystemTrayMenu(m.buildTrayMenu())
+	// Publishing a menu can close the open one, so only changes are sent. The
+	// signature includes the camera keys: actions are bound to them.
+	menu := m.buildTrayMenu()
+
+	var sig strings.Builder
+
+	sig.WriteString(strings.Join(m.connectedDeviceKeys(), "\x00"))
+	writeMenuSignature(&sig, menu)
+
+	if sig.String() == m.traySig {
+		return
+	}
+
+	m.traySig = sig.String()
+	m.tray.SetSystemTrayMenu(menu)
+}
+
+func writeMenuSignature(b *strings.Builder, menu *fyne.Menu) {
+	for _, it := range menu.Items {
+		fmt.Fprintf(b, "\n%q %t %t %t", it.Label, it.IsSeparator, it.Disabled, it.Checked)
+
+		if it.ChildMenu != nil {
+			b.WriteString(" {")
+			writeMenuSignature(b, it.ChildMenu)
+			b.WriteString("}")
+		}
+	}
 }
 
 // buildTrayMenu assembles the menu from the current device list and
@@ -123,10 +152,7 @@ func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 
 	item := fyne.NewMenuItemWithIcon(m.displayName(key), theme.NewThemedResource(resources.CameraIcon), nil)
 
-	names, err := m.app.Profiles(key)
-	if err != nil {
-		m.log.Warn("tray profile listing failed", "device", key, "err", err)
-	}
+	names := m.lib.names[key]
 
 	if len(names) == 0 {
 		empty := fyne.NewMenuItem("(no profiles)", nil)
@@ -136,7 +162,7 @@ func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 		return item
 	}
 
-	def := m.app.DefaultProfile(key)
+	def := m.lib.defaults[key]
 
 	children := make([]*fyne.MenuItem, 0, len(names))
 
@@ -156,7 +182,7 @@ func (m *MainWindow) buildTrayDeviceItem(d app.DeviceView) *fyne.MenuItem {
 
 func (m *MainWindow) buildTrayAutostartItem() *fyne.MenuItem {
 	item := fyne.NewMenuItem("Start with system", m.toggleAutostart)
-	item.Checked = platform.AutostartEnabled(m.dirs)
+	item.Checked = m.lib.autostart
 
 	return item
 }
@@ -180,32 +206,39 @@ func (m *MainWindow) showMainWindow() {
 }
 
 func (m *MainWindow) toggleAutostart() {
-	var err error
+	m.files(func() {
+		var err error
 
-	if platform.AutostartEnabled(m.dirs) {
-		err = platform.DisableAutostart(m.dirs)
-	} else {
-		err = platform.EnableAutostart(m.dirs)
-	}
+		if platform.AutostartEnabled(m.dirs) {
+			err = platform.DisableAutostart(m.dirs)
+		} else {
+			err = platform.EnableAutostart(m.dirs)
+		}
 
-	if err != nil {
-		dialog.ShowError(err, m.win)
-	}
+		m.dispatch(func() {
+			if err != nil {
+				dialog.ShowError(err, m.win)
+			}
 
-	m.rebuildTray()
+			m.refreshProfiles()
+		})
+	})
 }
 
 func (m *MainWindow) toggleApplyOnStart() {
-	prefs := m.app.Prefs()
-	prefs.ApplyOnStart = !prefs.ApplyOnStart
+	m.files(func() {
+		prefs := m.app.Prefs()
+		prefs.ApplyOnStart = !prefs.ApplyOnStart
+		err := m.app.UpdatePrefs(prefs)
 
-	if err := m.app.UpdatePrefs(prefs); err != nil {
-		dialog.ShowError(err, m.win)
-	}
+		m.dispatch(func() {
+			if err != nil {
+				dialog.ShowError(err, m.win)
+			}
 
-	// PrefsChanged triggers the rebuild; keep it immediate anyway in case
-	// persistence failed.
-	m.rebuildTray()
+			m.rebuildTray()
+		})
+	})
 }
 
 // applyProfileFromTray applies a profile from the tray: the device becomes
@@ -219,8 +252,7 @@ func (m *MainWindow) applyProfileFromTray(key, name string) {
 		m.selectDevice(key)
 	}
 
-	m.resetCoalescer()
-	m.actions.applyNow(key, name)
+	m.chooseProfile(name)
 }
 
 // ---- small state helpers (UI goroutine) ----

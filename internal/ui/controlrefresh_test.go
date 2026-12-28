@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -33,6 +34,7 @@ func (r *controlRig) saveDesk() {
 	}
 
 	r.m.refreshProfiles()
+	r.until("the profile is listed", func() bool { return slices.Contains(r.m.profileSel.Options, "Desk") })
 	r.m.profileSel.SetSelected("Desk")
 	r.until("the profile is applied", func() bool { return footerHas(r, "applied") })
 	r.settle()

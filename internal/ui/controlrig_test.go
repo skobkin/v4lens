@@ -282,6 +282,14 @@ func rigCamera(name string) fakebackend.Options {
 func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 	t.Helper()
 
+	return newControlRigWith(t, nil, cams...)
+}
+
+// newControlRigWith runs beforeStart before discovery, with the key of the
+// first camera.
+func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string), cams ...fakebackend.Options) *controlRig {
+	t.Helper()
+
 	fa := test.NewApp()
 	root := t.TempDir()
 	r := &controlRig{t: t, q: make(chan func(), 4096), sys: filepath.Join(root, "class"), log: &syncBuffer{}}
@@ -318,6 +326,15 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 	cfg := config.NewStore(filepath.Join(root, "config.yaml"))
 	r.store = profile.NewStore(filepath.Join(root, "profiles"), nil)
 
+	roots := device.Roots{
+		SysClassV4L: r.sys,
+		DevDir:      filepath.Join(root, "dev"),
+		CheckNode:   func(string, string) bool { return true },
+		Classify: func(n string) (device.NodeClass, error) {
+			return device.NodeClass{Card: cards[n], SinglePlanar: true}, nil
+		},
+	}
+
 	a, err := app.New(app.Options{
 		Config:       cfg,
 		Profiles:     r.store,
@@ -326,14 +343,7 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
 			return nodes[id.CaptureEndpoint().Node], nil
 		},
-		Roots: device.Roots{
-			SysClassV4L: r.sys,
-			DevDir:      filepath.Join(root, "dev"),
-			CheckNode:   func(string, string) bool { return true },
-			Classify: func(n string) (device.NodeClass, error) {
-				return device.NodeClass{Card: cards[n], SinglePlanar: true}, nil
-			},
-		},
+		Roots: roots,
 	})
 	must(err)
 
@@ -342,6 +352,13 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 	r.m.Dispatch = func(fn func()) { r.q <- fn }
 	r.m.format.Dispatch = r.m.Dispatch
 	r.m.Start()
+
+	if beforeStart != nil {
+		identities, err := device.Discover(roots, discardLogger())
+		must(err)
+		beforeStart(r, identities[0].Key)
+	}
+
 	a.Start()
 
 	t.Cleanup(func() {

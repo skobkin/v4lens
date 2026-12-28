@@ -1,0 +1,194 @@
+package ui
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
+
+	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/profile"
+)
+
+// brightProfile sets only the brightness, so that each apply of it is one
+// write the fake camera counts.
+func brightProfile(name string, v int64) *profile.Profile {
+	return &profile.Profile{
+		Name: name,
+		Controls: []profile.ControlSetting{
+			{ID: idBright, Name: "Brightness", Value: domain.NewIntValue(idBright, domain.TypeInteger, v)},
+		},
+	}
+}
+
+func (r *controlRig) save(key string, p *profile.Profile) {
+	r.t.Helper()
+
+	if err := r.store.Save(key, p); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// shows reports whether the picker and the window agree on the profile.
+func (r *controlRig) shows(name string) bool {
+	return r.m.profileName == name && r.m.profileSel.Selected == name
+}
+
+func TestStartupDefaultIsShownAsSelected(t *testing.T) {
+	r := newControlRigWith(t, func(r *controlRig, key string) {
+		r.save(key, brightProfile("Desk", 70))
+
+		if err := r.a.SetDefaultProfile(key, "Desk"); err != nil {
+			t.Fatal(err)
+		}
+	}, rigCamera("Cam A"))
+
+	r.until("the default is shown", func() bool { return r.shows("Desk") && r.m.defaultMark.Visible() })
+	r.drain(100 * time.Millisecond)
+
+	if n := r.cams[0].writes(idBright); n != 1 {
+		t.Fatalf("the profile was applied %d times", n)
+	}
+}
+
+func TestWindowOpenedLaterShowsTheAppliedProfile(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	key := r.m.selected
+	r.save(key, brightProfile("Desk", 70))
+
+	if _, err := r.a.ApplyProfile(key, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	late := NewMainWindow(r.m.fa, r.a, r.m.dirs, discardLogger())
+	late.Dispatch = r.m.Dispatch
+	late.format.Dispatch = r.m.Dispatch
+	late.Start()
+	t.Cleanup(late.stopCoalescer)
+
+	r.until("the late window shows it", func() bool {
+		return late.profileName == "Desk" && late.profileSel.Selected == "Desk"
+	})
+
+	if n := r.cams[0].writes(idBright); n != 1 {
+		t.Fatalf("the profile was applied %d times", n)
+	}
+}
+
+func TestSwitchingDevicesKeepsEachProfileWithoutApplying(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	a, b := r.keyOf(0), r.keyOf(1)
+
+	r.save(a, brightProfile("Desk", 61))
+	r.save(b, brightProfile("Night", 62))
+	r.m.refreshProfiles()
+	r.until("A's profiles are listed", func() bool { return slices.Contains(r.m.profileSel.Options, "Desk") })
+
+	r.m.profileSel.SetSelected("Desk")
+	r.until("A is set", func() bool { return r.cams[0].value(idBright) == 61 })
+
+	r.m.applyProfileFromTray(b, "Night")
+	r.until("the tray choice is shown", func() bool {
+		return r.m.selected == b && r.shows("Night") && r.cams[1].value(idBright) == 62
+	})
+
+	for _, key := range []string{a, b, a} {
+		r.m.selectDevice(key)
+		r.drain(100 * time.Millisecond)
+
+		if want := map[string]string{a: "Desk", b: "Night"}[key]; !r.shows(want) {
+			t.Fatalf("device %s shows %q/%q, want %q", key, r.m.profileName, r.m.profileSel.Selected, want)
+		}
+	}
+
+	if na, nb := r.cams[0].writes(idBright), r.cams[1].writes(idBright); na != 1 || nb != 1 {
+		t.Fatalf("applies: A %d, B %d, want one each", na, nb)
+	}
+}
+
+func TestDisconnectedCameraProfileIsOnlySelected(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	key := r.m.selected
+	r.save(key, brightProfile("Desk", 70))
+	r.unplug(0)
+	r.until("the camera is gone", func() bool { return !r.m.connected })
+	r.until("its profiles stay listed", func() bool {
+		return slices.Contains(r.m.profileSel.Options, "Desk") && !r.m.profileSel.Disabled()
+	})
+
+	r.m.profileSel.SetSelected("Desk")
+	r.drain(100 * time.Millisecond)
+
+	if !r.shows("Desk") || r.cams[0].writes(idBright) != 0 {
+		t.Fatalf("shown %q, %d writes", r.m.profileSel.Selected, r.cams[0].writes(idBright))
+	}
+
+	if !footerHas(r, "nothing applied") {
+		t.Fatalf("footer = %q", r.m.footerMsg.Text)
+	}
+
+	if !r.m.saveBtn.Disabled() || !r.m.previewBtn.Disabled() {
+		t.Fatal("Save and Preview need the camera")
+	}
+
+	if len(r.m.win.Canvas().Overlays().List()) != 0 {
+		t.Fatal("selecting opened a dialog")
+	}
+}
+
+// fakeTray records what the tray was given.
+type fakeTray struct {
+	desktop.App
+	menus []*fyne.Menu
+}
+
+func (f *fakeTray) SetSystemTrayMenu(m *fyne.Menu)  { f.menus = append(f.menus, m) }
+func (f *fakeTray) SetSystemTrayIcon(fyne.Resource) {}
+
+func TestTrayIsRebuiltOnlyForChanges(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	tray := &fakeTray{}
+	m.tray = tray
+
+	m.onEvent(f.deviceEvent())
+	built := len(tray.menus)
+
+	m.onEvent(f.deviceEvent())
+	m.onEvent(f.deviceEvent())
+
+	if built == 0 || len(tray.menus) != built {
+		t.Fatalf("menus set: %d after the first event, %d after heartbeats", built, len(tray.menus))
+	}
+
+	if err := f.store.Save(fixtureKey, matchingProfile("day")); err != nil {
+		t.Fatal(err)
+	}
+
+	m.onEvent(f.deviceEvent())
+
+	if len(tray.menus) != built+1 {
+		t.Fatalf("a new profile set %d menus, want one more", len(tray.menus)-built)
+	}
+
+	children := tray.menus[len(tray.menus)-1].Items[3].ChildMenu.Items
+	if len(children) != 1 || children[0].Label != "day" {
+		t.Fatalf("tray profiles = %+v", children)
+	}
+
+	// Another camera under the same label must not keep the old actions.
+	other := app.DevicesChanged{Devices: []app.DeviceView{{
+		Identity:  domain.DeviceIdentity{Key: "other", DisplayName: "Synthetic Cam 4K"},
+		Status:    domain.StatusAvailable,
+		Connected: true,
+	}}}
+	n := len(tray.menus)
+	m.onEvent(other)
+
+	if len(tray.menus) == n {
+		t.Fatal("another camera did not rebuild the tray")
+	}
+}
