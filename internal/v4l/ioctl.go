@@ -212,6 +212,13 @@ func (c *v4l2ExtControl) packValue(v int64) {
 	c.VHi = int32(v >> 32)
 }
 
+// packPointer puts a payload address into the union. The union is only
+// 4-byte aligned, so it is stored as an integer; the caller must keep the
+// payload pinned until the ioctl has returned.
+func (c *v4l2ExtControl) packPointer(p *byte) {
+	c.packValue(int64(uintptr(unsafe.Pointer(p)))) //nolint:gosec // uapi __user pointer arm of the union
+}
+
 func (c *v4l2ExtControl) value(is64 bool) int64 {
 	if is64 {
 		return int64(uint64(c.VLo) | uint64(uint32(c.VHi))<<32)

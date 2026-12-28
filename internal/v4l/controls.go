@@ -2,6 +2,7 @@ package v4l
 
 import (
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -248,9 +249,15 @@ func ReadControl(fd uintptr, d domain.ControlDescriptor) (domain.ControlValue, d
 
 // extControlString reads a string control's payload into buf.
 func extControlString(fd uintptr, id uint32, buf []byte) (int64, error) {
-	ctl := v4l2ExtControl{ID: id, Size: uint32(len(buf))}                  //nolint:gosec // payload size from QUERY_EXT_CTRL elem_size*elems
-	*(*unsafe.Pointer)(unsafe.Pointer(&ctl.VLo)) = unsafe.Pointer(&buf[0]) //nolint:gosec // pointer to caller-owned payload
-	ctrls := v4l2ExtControls{Count: 1, Controls: unsafe.Pointer(&ctl)}     //nolint:gosec // pointer to local uapi struct
+	var pin runtime.Pinner
+
+	pin.Pin(&buf[0])
+	defer pin.Unpin()
+
+	ctl := v4l2ExtControl{ID: id, Size: uint32(len(buf))} //nolint:gosec // payload size from QUERY_EXT_CTRL elem_size*elems
+	ctl.packPointer(&buf[0])
+
+	ctrls := v4l2ExtControls{Count: 1, Controls: unsafe.Pointer(&ctl)} //nolint:gosec // pointer to local uapi struct
 
 	if err := ioctl(fd, ReqsOf().GExtCtrls, unsafe.Pointer(&ctrls)); err != nil { //nolint:gosec // pointer to local uapi struct
 		return 0, err

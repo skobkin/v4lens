@@ -3,6 +3,7 @@ package v4l
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -90,18 +91,19 @@ func setExtControlValue(fd uintptr, id uint32, value int64, str []byte) error {
 	ctl := v4l2ExtControl{ID: id}
 	ctl.packValue(value)
 
+	// String controls carry their payload through ctrl.size and a char
+	// pointer sharing the value union.
 	if str != nil {
+		var pin runtime.Pinner
+
+		pin.Pin(&str[0])
+		defer pin.Unpin()
+
 		ctl.Size = uint32(len(str)) //nolint:gosec // payload size from the caller-owned string
+		ctl.packPointer(&str[0])
 	}
 
 	ctrls := v4l2ExtControls{Count: 1, Controls: unsafe.Pointer(&ctl)} //nolint:gosec // pointer to local uapi struct
-
-	if str != nil {
-		// String controls carry their payload through ctrl.size and a
-		// char pointer in the union; the uapi uses a separate __user
-		// pointer arm, addressed via the same 8-byte union slot.
-		*(*unsafe.Pointer)(unsafe.Pointer(&ctl.VLo)) = unsafe.Pointer(&str[0]) //nolint:gosec // pointer to caller-owned payload
-	}
 
 	return ioctl(fd, ReqsOf().SExtCtrls, unsafe.Pointer(&ctrls)) //nolint:gosec // pointer to local uapi struct
 }

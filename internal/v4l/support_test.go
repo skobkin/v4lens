@@ -100,8 +100,13 @@ func TestStringWriteIsNulTerminated(t *testing.T) {
 	fakeKernel(t, unix.ENOTTY, map[uint32]func(unsafe.Pointer){
 		ReqsOf().SExtCtrls: func(arg unsafe.Pointer) {
 			ctl := (*v4l2ExtControl)((*v4l2ExtControls)(arg).Controls)
-			ptr := *(**byte)(unsafe.Pointer(&ctl.VLo))
-			sent = append([]byte(nil), unsafe.Slice(ptr, ctl.Size)...)
+
+			// Copied bytewise: the union is not pointer-aligned.
+			var ptr *byte
+			copy(unsafe.Slice((*byte)(unsafe.Pointer(&ptr)), unsafe.Sizeof(ptr)), //nolint:gosec // reading the uapi pointer arm
+				unsafe.Slice((*byte)(unsafe.Pointer(&ctl.VLo)), unsafe.Sizeof(ptr))) //nolint:gosec // as above
+
+			sent = append([]byte(nil), unsafe.Slice(ptr, ctl.Size)...) //nolint:gosec // payload of the sent size
 		},
 	})
 
