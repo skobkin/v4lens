@@ -382,3 +382,33 @@ func TestFormatTabAdoptsUnchangedApplyResult(t *testing.T) {
 		t.Fatalf("staged %+v, status %q", tab.VM().Staged(), tab.status.Text)
 	}
 }
+
+// The hook touches UI-owned state, so it runs before the apply goroutine.
+func TestFormatTabBeforeApplyRunsOnCaller(t *testing.T) {
+	tab := newStagingTab(t)
+	q := make(dispatchQueue, 4)
+	tab.Dispatch = q.dispatch
+
+	calls := 0
+	tab.BeforeApply = func() { calls++ }
+
+	seen := make(chan int, 1)
+	tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		seen <- calls
+
+		return cfg, nil
+	}
+
+	tab.formatSel.SetSelected("MJPG")
+	tab.applyBtn.OnTapped()
+
+	if calls != 1 {
+		t.Fatalf("hook calls on return = %d, want 1", calls)
+	}
+
+	if got := <-seen; got != 1 {
+		t.Fatalf("apply started after %d hook calls", got)
+	}
+
+	q.expect()
+}

@@ -28,6 +28,8 @@ const applyingText = "Applying…"
 type FormatTab struct {
 	// Lookup returns the selected device key ("" = none).
 	Lookup func() string
+	// BeforeApply runs on the UI goroutine right before an apply starts.
+	BeforeApply func()
 	// Apply applies the staged config through the app engine path.
 	Apply func(key string, cfg domain.CaptureConfig) (domain.CaptureConfig, error)
 	// QueryIntervals lazily enumerates intervals for the staged triple.
@@ -440,6 +442,10 @@ func (t *FormatTab) onApply() {
 	// Without known rates any interval would be a guess.
 	if t.ratesErr != nil {
 		want.Interval = nil
+	}
+
+	if t.BeforeApply != nil {
+		t.BeforeApply()
 	}
 
 	if t.applying == nil {

@@ -212,13 +212,10 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	}
 
 	m.format.Lookup = func() string { return m.selected }
-	m.format.Apply = func(key string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
-		// An exclusive mutation is about to change device state under us:
-		// stale coalesced writes must never land afterwards.
-		m.resetCoalescer()
-
-		return a.ApplyFormat(key, cfg)
-	}
+	// An exclusive mutation is about to change device state under us: stale
+	// coalesced writes must never land afterwards.
+	m.format.BeforeApply = m.resetCoalescer
+	m.format.Apply = a.ApplyFormat
 	m.format.QueryIntervals = a.QueryIntervals
 	m.format.OnDirty = m.updateFooter
 
