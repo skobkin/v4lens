@@ -515,6 +515,9 @@ func (m *MainWindow) onDeviceSelected(label string) {
 			return
 		}
 	}
+
+	// The labels changed under an open list.
+	m.syncDeviceSelector()
 }
 
 // selectDevice switches the whole context to one device ("" = none).

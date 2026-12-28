@@ -225,3 +225,39 @@ func TestOldNameOfADefaultShowsAsListed(t *testing.T) {
 		return r.shows("foo") && r.m.defaultMark.Visible()
 	})
 }
+
+func TestADroppedApplyOutcomeIsHealed(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	for _, name := range []string{"Old", "New"} {
+		if err := f.store.Save(fixtureKey, brightProfile(name, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m.onEvent(f.deviceEvent())
+	m.setProfile("Old")
+
+	// The event telling of a later apply never arrived.
+	f.app.SetCurrentProfile(fixtureKey, "New")
+	m.onEvent(f.deviceEvent())
+
+	if m.profileName != "New" || m.profileSel.Selected != "New" {
+		t.Fatalf("selected %q, shown %q", m.profileName, m.profileSel.Selected)
+	}
+}
+
+func TestAPickThatMatchesNoCameraResyncsTheSelector(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	m.onEvent(f.deviceEvent())
+	want := m.deviceSel.Selected
+
+	// An open popup can still offer a label the camera no longer has.
+	m.deviceSel.Selected = "Gone camera"
+	m.deviceSel.OnChanged("Gone camera")
+
+	if m.deviceSel.Selected != want {
+		t.Fatalf("selector %q, want %q", m.deviceSel.Selected, want)
+	}
+}
