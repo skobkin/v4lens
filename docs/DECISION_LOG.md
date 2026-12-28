@@ -235,3 +235,18 @@ The first outbound network request of the app: a release check against the Forge
 
 - **Opt-in checks:** privacy-by-default was considered, but a release check that nobody enables means users never learn about fixes; the request carries no personal data and is trivially disabled, so on-by-default was chosen (owner decision).
 - **Revealing the main window automatically** when an update is found: a resident tray app must not pop windows up unprompted; the notification plus tray item is enough.
+
+## 2026-12-29 — D021 — Outcome of the full app review: profiles, controls and preview recovery
+
+A review of the whole application led to these product-level decisions (owner decisions where marked; the rest was approved with the plan).
+
+- **Profile names are free text** (owner decision), shown exactly as typed after trimming. They must not be empty, contain control characters or be longer than 100 characters. File-safe names keep their plain file name; all others get a file-safe form plus a short hash. Existing files keep working without migration, and a file is only ever opened or deleted for the exact name stored in it or listed for it. Replacing a profile with Save As needs confirmation; Rename never replaces one.
+- **Inactive controls are not failures** (owner decision). An apply tries every control. One that still fails and is inactive afterwards is skipped, does not make the result partial and never makes the profile modified. The footer reports the number of skipped controls.
+- **Automatic applies never open a dialog.** Problems with an apply at startup or reconnect go to the footer, plus a notification while the window is hidden. Otherwise an unstable cable could pile up dialogs. Applies started by the user keep the dialog, or a notification while the window is hidden.
+- **The profile selector follows the device.** It shows the profile last applied or selected for that device, whatever started the apply. Selecting a profile of a disconnected device applies nothing.
+- **Save with unreadable values** stores what could be read, keeps previously saved entries for the rest and names them. A profile saved while the capture format cannot be read keeps its old capture section, or has none.
+- **Gain and automatic gain belong to Image → Exposure**, as in the concept image; pan and tilt speed belong to PTZ. White balance stays in Advanced (D015).
+- **Preview recovers by hand only.** `Try again` or `Preview` restarts a preview that ended in an error, a busy device or an unsupported format. There is no automatic retry and no restart when a camera returns, so V4Lens never competes with another application for the device.
+- **Preferences:** the log level applies immediately; logging to a file needs a restart. `Start with system` has one source of truth, the autostart entry.
+
+**Rejected.** Migrating profile files to the new naming: unnecessary, since old files remain valid, and risky for hand-made ones. Hiding or refusing to save inactive controls: they are legitimate settings that become active with another mode.

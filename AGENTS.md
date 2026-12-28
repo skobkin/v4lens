@@ -71,4 +71,4 @@ Build the GUI binary in CI as well. Add integration tests under an explicit buil
 
 Do not silently change product behavior because an implementation shortcut is easier. If hardware/library/Fyne behavior forces a meaningful change, document it in `docs/DECISION_LOG.md` and ask the user before changing a product-level decision.
 
-There is no legacy V4Lens configuration yet. Do not add migration or backward-compatibility machinery speculatively.
+V4Lens has been released, so users have configuration and profile files on disk: changes must keep reading them. Do not add migration or backward-compatibility machinery speculatively.

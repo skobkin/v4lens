@@ -98,6 +98,8 @@ $XDG_CONFIG_HOME/v4lens/profiles/<stable-device-key>/<profile-name>.yaml
 
 When `XDG_CONFIG_HOME` is unset, use `~/.config` semantics.
 
+A profile name is free text. When the name is already safe as a file name it is used as such; any other name gets a file-safe form of itself plus a short hash of the full name, so that different names never share a file. The name stored in the file is authoritative for display. Files written under earlier naming rules stay readable where they are; there is no migration (D021).
+
 The stable-device directory name should be filesystem-safe and deterministic (a short hash/slug is fine), while the profile content stores the actual match metadata.
 
 `config.yaml` stores application preferences and per-device default-profile references, not the full profile payloads.
@@ -124,6 +126,8 @@ Rendering strategy:
 
 When a write may affect other controls (`UPDATE`, known auto/manual mode changes, or driver behavior observed after write), refresh descriptors/values so disabled states remain truthful.
 
+Controls are read one by one: a control that cannot be read (write-only, button, driver error) is shown without a value and does not affect the others. Controls and formats are published independently, and a failed read of either is reported as such.
+
 ## 6. Live control write path
 
 Fyne callbacks update UI intent but device I/O happens off the UI thread.
@@ -138,6 +142,13 @@ For slider drag:
 
 Avoid concurrent writes to the same device/control that can reorder user intent. Device operations should have explicit serialization where required by V4L2/device behavior.
 
+Implemented rules:
+
+- one worker per selected device performs all manual writes in commit order; button presses are queued (bounded) and never merged;
+- starting a profile or format apply, or switching the device, cancels manual writes that have not started;
+- writes and control reads carry one increasing sequence number taken inside the device operation; a result or snapshot older than the last write of a control never changes what is shown for that control;
+- once the writes settle, the controls are read again, so dependent controls unlock and the modified state is right.
+
 ## 7. Profile apply engine
 
 Applying a profile is best-effort and bounded.
@@ -151,9 +162,11 @@ Recommended sequence:
 5. restart Preview if it was ours and reconfiguration succeeded sufficiently to stream;
 6. re-enumerate controls because format/input changes can change control availability/defaults;
 7. apply profile controls;
-8. when controls are inactive/grabbed because dependencies have not changed yet, refresh and retry pending controls for a small bounded number of passes after successful mode-changing writes;
+8. always attempt the write, whatever the flags say; when controls are inactive/grabbed because dependencies have not changed yet, refresh and retry pending controls for a small bounded number of passes after successful mode-changing writes;
 9. read back relevant effective values;
-10. produce `ApplyResult` and dirty-state comparison.
+10. produce `ApplyResult` and dirty-state comparison. Each control has one final outcome; one that still fails and is inactive counts as skipped, not failed.
+
+Applies, saves, renames and deletes of one device's profiles run in the order they were requested. The outcome of an apply does not change the selected profile when the user has picked another one since.
 
 Do not loop indefinitely. Do not implement aggressive retry. Do not roll back successful settings because another setting failed.
 
@@ -275,6 +288,8 @@ Log device IDs/paths needed for diagnostics but never log raw frame data. Keep m
 Use desktop notifications for meaningful background failures such as a default profile being only partially applied. Avoid repeated notification spam for the same persistent failure during a reconnect/retry loop.
 
 An update-available notification (D020) is sent once per version, and only while the main window is hidden; when the window is visible the release dialog opens directly instead. A manual check claims the version too, so it is not announced again afterwards.
+
+Automatic applies notify at most once per device and cooldown period; the footer always shows the outcome. An apply started by the user is not subject to the cooldown.
 
 Interactive main-window actions should additionally show a concise in-app result with access to details.
 

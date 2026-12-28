@@ -29,6 +29,12 @@ The device status indicator uses the truthful vocabulary of PRODUCT_SPEC §3:
 - yellow `Possibly in use`, optionally `Possibly in use · held open by <process> (best-effort)` — one or more external processes hold the device node open; explicitly uncertain passive evidence, never a confirmed conflict (D019). Its color is distinct from Busy's amber so the two evidence levels never read the same;
 - neutral `Disconnected`.
 
+A long status text is shortened so that it never widens the window; clicking it shows the full text. Cameras with the same name are told apart by a number (`Desk Cam`, `Desk Cam (2)`) in the selector, the tray, dialogs and notifications.
+
+While a device is disconnected its controls stay visible but disabled, as do Save, Preview and Apply. Its profiles can still be selected, renamed and deleted; selecting one then applies nothing, and the footer says so.
+
+Without a usable camera the tabs are replaced by a short explanation: `No camera found`, or, for a camera that exists but cannot be opened, its name, the reason and how to fix it.
+
 Below it:
 
 ```text
@@ -41,7 +47,7 @@ Image | PTZ | Format | Advanced
 
 Known controls should be semantically grouped, for example:
 
-- Exposure
+- Exposure (including gain and automatic gain, D021)
 - Image
 - White Balance
 - Focus / Lens (when present)
@@ -67,7 +73,7 @@ Rules:
 
 Boolean controls use standard checks. Enumerated controls use standard selects. Buttons remain buttons. Read-only values are displayed but not editable.
 
-If a control exists but becomes `INACTIVE`, `GRABBED` or otherwise unavailable because another control changed, keep it visible but disabled where possible. Refresh control descriptors after writes that can change control availability.
+If a control exists but becomes `INACTIVE`, `GRABBED` or otherwise unavailable because another control changed, keep it visible but disabled where possible. Refresh control descriptors after writes that can change control availability. The row says why it is disabled. A value that could not be read is shown as `—`, never as a made-up number.
 
 ## 4. PTZ tab
 
@@ -117,6 +123,8 @@ Pixel format → valid resolutions → valid frame rates
 
 Input selection may change the entire capability set and should refresh downstream choices.
 
+Free-form `Width`/`Height` fields appear only for devices that report free-form sizes, and an exact frame-rate field only for devices that report a range of rates. The rate can be typed as `30`, `29.97` or `1/30`.
+
 Show current active format separately from staged values when they differ.
 
 Actions:
@@ -143,14 +151,16 @@ Unknown simple boolean/integer/menu/string controls should use generic safe widg
 
 ## 7. Profile interaction
 
-The top Profile select changes the active profile and applies it immediately.
+The top Profile select changes the active profile and applies it immediately. It always shows the profile last applied or selected for the current device, including one applied from the tray or at startup.
+
+Profile names are free text and are shown exactly as typed (D021). `Save As…` asks before replacing a profile; `Rename…` refuses a name that is taken.
 
 Menu/overflow actions should provide at least:
 
 - Save
 - Save As…
 - Rename…
-- Set as default
+- Set as default, or Clear default when it already is
 - Delete…
 - Manage profiles… if/when a dedicated management window is useful
 
@@ -163,7 +173,13 @@ The current profile is visibly dirty when actual relevant device state differs f
   Profile modified
 ```
 
-`Save` stores the effective/current state rather than merely the user's unconfirmed intended values.
+`Save` stores the effective/current state rather than merely the user's unconfirmed intended values. A value that cannot be read keeps its previously saved entry, if there is one, and the footer names it. Save waits for the changes made before it; if one of them did not reach the camera, nothing is saved and the user is told why.
+
+Controls that are inactive on the device never make a profile modified, and an apply skips them without counting as a failure; the footer reports how many were skipped.
+
+Footer messages never hide the modified warning. A message goes away after a few seconds or with the next action; an error stays until the next action or a newer error.
+
+A problem with an apply the user started opens a dialog, or sends a notification when the window is hidden. A problem with an automatic apply (startup, reconnect) never opens a dialog: it is shown in the footer, and as a notification when the window is hidden.
 
 ## 8. Preview window
 
@@ -189,6 +205,8 @@ Unsupported preview FOURCC:
 
 - do not block controls or profiles;
 - Preview states `Preview unavailable for <FOURCC>`.
+
+A preview that stopped on an error, a busy device or an unsupported format offers `Try again`; pressing `Preview` in the main window does the same. Nothing restarts it automatically, also not when an unplugged camera returns.
 
 ## 9. Tray menu
 
@@ -231,8 +249,10 @@ Separate small window. MVP settings:
 - Apply profile on start
 - Notify on meaningful partial/default-profile apply failures
 - Check for updates automatically (on by default; D020)
-- Log level: debug / info / warn / error
-- Log to file
+- Log level: debug / info / warn / error (applies at once)
+- Log to file (takes effect after a restart)
+
+There is only one Preferences window; opening it again brings it to the front. `Start with system` reflects the autostart entry itself.
 
 Avoid turning Preferences into a second camera-control UI.
 
