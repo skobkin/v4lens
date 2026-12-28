@@ -14,6 +14,8 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
+var errStopped = errors.New("preview stopped")
+
 // State is the truthful preview lifecycle state.
 type State int8
 
@@ -204,7 +206,7 @@ func (p *Pipeline) startGeneration(ctx context.Context, cfg domain.CaptureConfig
 	case <-p.stopCh:
 		p.mu.Unlock()
 
-		return errors.New("preview stopped")
+		return errStopped
 	default:
 	}
 
@@ -585,7 +587,18 @@ func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 		p.emit(Event{State: StateFrozen, Detail: "Reconfiguring format…", Img: p.currentImage()})
 	}
 
-	return p.startGeneration, true, nil
+	return p.resume, true, nil
+}
+
+// resume restarts the stream after a suspend. A pipeline stopped meanwhile (the
+// window was closed) has nothing to restart, which is not a failure.
+func (p *Pipeline) resume(ctx context.Context, cfg domain.CaptureConfig) error {
+	err := p.startGeneration(ctx, cfg)
+	if errors.Is(err, errStopped) {
+		return nil
+	}
+
+	return err
 }
 
 // lockOpened takes p.mu once no open is in flight. It waits without the lock,

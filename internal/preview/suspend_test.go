@@ -302,3 +302,28 @@ func TestStreamOpenedForRetiredGenerationIsReleased(t *testing.T) {
 		t.Fatal("the pipeline adopted a stream of a retired generation")
 	}
 }
+
+// Closing the preview during an apply leaves nothing to restart, which is not
+// a failure of the apply.
+func TestResumeAfterStopIsNoFailure(t *testing.T) {
+	p, op, _ := startUYVYPipeline(t)
+
+	r := waitSuspend(t, suspendAsync(context.Background(), p))
+	if !r.owned {
+		t.Fatalf("suspend: owned=%v err=%v", r.owned, r.err)
+	}
+
+	p.Stop()
+
+	if err := r.resume(context.Background(), testConfig); err != nil {
+		t.Fatalf("resume after Stop: %v", err)
+	}
+
+	if st, _ := p.State(); st != StateStopped || op.count() != 1 {
+		t.Fatalf("state = %v, streams = %d", st, op.count())
+	}
+
+	if err := p.Start(context.Background(), testConfig); err == nil {
+		t.Fatal("Start on a stopped pipeline must fail")
+	}
+}
