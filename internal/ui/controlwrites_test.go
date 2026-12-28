@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -101,6 +102,10 @@ func TestProfileApplyWinsOverAnEarlierWrite(t *testing.T) {
 
 	if got := r.cams[0].value(idBright); got != 50 {
 		t.Fatalf("brightness = %d, want the profile's 50", got)
+	}
+
+	if got := r.cams[0].values(idBright); slices.Contains(got, 80) {
+		t.Fatalf("the edit made before the profile reached the device: %v", got)
 	}
 }
 

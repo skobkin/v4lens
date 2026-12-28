@@ -170,6 +170,22 @@ func (c *rigCam) setReadDelay(d time.Duration) {
 	c.readDelay = d
 }
 
+// values lists the values of id that reached the driver.
+func (c *rigCam) values(id uint32) []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var out []int64
+
+	for i, w := range c.started {
+		if w == id {
+			out = append(out, c.written[i].Int)
+		}
+	}
+
+	return out
+}
+
 // hold blocks writes until the returned function is called.
 func (c *rigCam) hold(t *testing.T) (release func()) {
 	gate := make(chan struct{})
