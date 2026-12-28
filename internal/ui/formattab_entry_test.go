@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
@@ -134,5 +135,140 @@ func TestFormatTabRefreshKeepsSizeBeingTyped(t *testing.T) {
 
 	if tab.wEntry.Text != "64" || !shows(tab, tab.wEntry) {
 		t.Fatalf("field = %q while typing", tab.wEntry.Text)
+	}
+}
+
+func TestFormatTabUnreportedSizeRestoresTheFields(t *testing.T) {
+	tab := freeSizeTab(t)
+
+	focusIn(t, tab, tab.wEntry)
+	tab.wEntry.SetText("99999")
+	tab.win.Canvas().Unfocus()
+
+	if tab.wEntry.Text != "1280" || tab.VM().Staged().Width != 1280 {
+		t.Fatalf("field = %q, staged %d", tab.wEntry.Text, tab.VM().Staged().Width)
+	}
+
+	if !contains(tab.status.Text, "not a reported size") {
+		t.Fatalf("status = %q", tab.status.Text)
+	}
+}
+
+func TestFormatTabApplyAfterRejectedInputDoesNothing(t *testing.T) {
+	for name, field := range map[string]func(*FormatTab) *commitEntry{
+		"unreported size": func(tab *FormatTab) *commitEntry { return tab.wEntry },
+		"not a number":    func(tab *FormatTab) *commitEntry { return tab.hEntry },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tab := freeSizeTab(t)
+			q := make(dispatchQueue, 4)
+			tab.Dispatch = q.dispatch
+			applied := make(chan domain.CaptureConfig, 2)
+			tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+				applied <- cfg
+
+				return cfg, nil
+			}
+
+			// Something else is staged, so that Apply is usable.
+			focusIn(t, tab, tab.wEntry)
+			tab.wEntry.SetText("640")
+			tab.win.Canvas().Unfocus()
+
+			e := field(tab)
+			focusIn(t, tab, e)
+			e.SetText("99999x")
+
+			if name == "unreported size" {
+				e.SetText("99999")
+			}
+
+			test.Tap(tab.applyBtn)
+
+			if len(applied) != 0 || tab.applying[tab.key] {
+				t.Fatal("applied something other than what was typed")
+			}
+
+			if tab.status.Text == applyingText || contains(tab.status.Text, "unapplied") {
+				t.Fatalf("the message is gone: %q", tab.status.Text)
+			}
+
+			// The fields now show what a further tap applies.
+			test.Tap(tab.applyBtn)
+			q.expect()
+
+			if cfg := <-applied; cfg.Width != 640 {
+				t.Fatalf("applied %d×%d", cfg.Width, cfg.Height)
+			}
+		})
+	}
+}
+
+func TestFormatTabRejectedSizeCancelsTheQueuedApply(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60), 640: discreteRates(30)})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.tab.win.Resize(fyne.NewSize(600, 600))
+	r.q.expect()
+	r.tab.formatSel.SetSelected("NV12")
+	r.q.expect()
+
+	focusIn(t, r.tab, r.tab.wEntry)
+	r.tab.wEntry.SetText("640")
+	test.Tap(r.tab.applyBtn)
+
+	focusIn(t, r.tab, r.tab.hEntry)
+	r.tab.hEntry.SetText("tall")
+	r.tab.win.Canvas().Unfocus()
+	r.q.expect() // the rates
+
+	if r.tab.applying[r.tab.key] || !contains(r.tab.status.Text, "numeric") {
+		t.Fatalf("applying = %v, status = %q", r.tab.applying[r.tab.key], r.tab.status.Text)
+	}
+}
+
+func TestFormatTabRejectedRateBlocksTheApply(t *testing.T) {
+	stepwise := []domain.IntervalCap{{
+		Type: domain.IntervalStepwise,
+		Min:  domain.FrameInterval{Num: 1, Den: 60}, Max: domain.FrameInterval{Num: 1, Den: 5},
+		Step: domain.FrameInterval{Num: 1, Den: 60},
+	}}
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: stepwise, 640: stepwise})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.tab.win.Resize(fyne.NewSize(600, 600))
+	r.q.expect()
+	r.tab.sizeSel.SetSelected("640×480")
+	r.q.expect()
+
+	focusIn(t, r.tab, r.tab.fpsEntry)
+	r.tab.fpsEntry.SetText("fast")
+	test.Tap(r.tab.applyBtn)
+
+	if r.tab.applying[r.tab.key] || !contains(r.tab.status.Text, "invalid frame rate") {
+		t.Fatalf("applying = %v, status = %q", r.tab.applying[r.tab.key], r.tab.status.Text)
+	}
+}
+
+func TestFormatTabQueuedApplySurvivesAnUnchangedSnapshot(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60), 640: discreteRates(30)})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.tab.win.Resize(fyne.NewSize(600, 600))
+	r.q.expect()
+	r.tab.formatSel.SetSelected("NV12")
+	r.q.expect()
+
+	focusIn(t, r.tab, r.tab.wEntry)
+	r.tab.wEntry.SetText("640")
+	test.Tap(r.tab.applyBtn)
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+	r.q.expect() // the superseded rates
+	r.q.expect() // the rates of the refreshed tab
+
+	select {
+	case cfg := <-r.applied:
+		if cfg.Width != 640 {
+			t.Fatalf("applied %d×%d", cfg.Width, cfg.Height)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the apply was forgotten, status %q", r.tab.status.Text)
 	}
 }

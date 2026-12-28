@@ -11,6 +11,8 @@ type commitEntry struct {
 	focused bool
 	// committed is the text last put into the field or committed from it.
 	committed string
+	// leaving is true while the text is committed by the focus going away.
+	leaving bool
 	// restore, if set, re-renders the current value after a visit that
 	// committed nothing.
 	restore func()
@@ -50,6 +52,9 @@ func (e *commitEntry) FocusLost() {
 	e.Entry.FocusLost()
 
 	if e.Text != e.committed && !e.Disabled() {
+		e.leaving = true
+		defer func() { e.leaving = false }()
+
 		e.OnSubmitted(e.Text)
 
 		return

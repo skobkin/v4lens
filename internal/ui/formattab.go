@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,10 +78,14 @@ type FormatTab struct {
 	// applyQueued is that tap, waiting for the rates.
 	fromEntry   bool
 	applyQueued bool
-	status      *widget.Label
-	current     *widget.Label
-	applyBtn    *widget.Button
-	revertBtn   *widget.Button
+	// rejected is set when leaving a field refused its text and put it back:
+	// the tap on Apply that took the focus must not send something else in
+	// its place.
+	rejected  bool
+	status    *widget.Label
+	current   *widget.Label
+	applyBtn  *widget.Button
+	revertBtn *widget.Button
 }
 
 // NewFormatTab builds the tab shell.
@@ -130,6 +135,13 @@ func (t *FormatTab) SetSnapshot(inputs []domain.InputInfo, formats []domain.Form
 		t.releaseEntries()
 	}
 
+	var before *domain.CaptureConfig
+
+	if t.vm != nil {
+		staged := t.vm.Staged()
+		before = &staged
+	}
+
 	if t.vm != nil && key == t.key && t.vm.Active.Equal(active) {
 		t.vm.Refresh(inputs, formats)
 	} else {
@@ -144,9 +156,19 @@ func (t *FormatTab) SetSnapshot(inputs []domain.InputInfo, formats []domain.Form
 		t.epoch++
 	}
 
+	queued, fromEntry := t.applyQueued, t.fromEntry
+	sameContext := key == t.key && before != nil
+
 	t.key = key
 	t.gen++
 	t.rebuild()
+
+	// An Apply waiting for the rates still stands if it would send the same.
+	if sameContext && queued && t.ratesLoading && t.vm.Staged().Equal(*before) {
+		t.applyQueued, t.fromEntry = true, fromEntry
+		t.status.SetText(applyingText)
+		t.updateButtons()
+	}
 }
 
 func (t *FormatTab) lookup() string {
@@ -191,6 +213,7 @@ func (t *FormatTab) releaseEntries() {
 	}
 
 	t.wEntry, t.hEntry, t.fpsEntry = nil, nil, nil
+	t.rejected = false
 }
 
 // makeEntries builds the typed fields. They are kept across refreshes of one
@@ -358,6 +381,7 @@ func (t *FormatTab) onInputChanged() {
 		return
 	}
 
+	t.rejected = false
 	t.vm.SelectInput(t.vm.Inputs[idx].Index)
 	t.syncStagedSize()
 	t.layoutRows()
@@ -375,6 +399,8 @@ func (t *FormatTab) onFormatChanged() {
 	if idx < 0 || idx >= len(t.vm.Formats) {
 		return
 	}
+
+	t.rejected = false
 
 	if err := t.vm.SelectFormat(t.vm.Formats[idx].FourCC); err != nil {
 		t.status.SetText(err.Error())
@@ -398,10 +424,13 @@ func (t *FormatTab) onSizeLabel(label string) {
 
 func (t *FormatTab) stageSize(w, h uint32) {
 	if err := t.vm.SelectSize(w, h); err != nil {
-		t.status.SetText(err.Error())
+		t.restoreSize()
+		t.reject(err.Error())
 
 		return
 	}
+
+	t.rejected = false
 
 	t.syncStagedSize()
 	t.loadIntervals()
@@ -418,7 +447,7 @@ func (t *FormatTab) stageFromEntries() {
 
 	if werr != nil || herr != nil {
 		t.restoreSize()
-		t.status.SetText("width/height must be numeric")
+		t.reject("width/height must be numeric")
 
 		return
 	}
@@ -450,7 +479,7 @@ func (t *FormatTab) onFPSEntry(s string) {
 	iv, err := viewmodel.ParseFrameRate(s)
 	if err != nil {
 		t.syncFPSEntry(true)
-		t.status.SetText("invalid frame rate: " + err.Error())
+		t.reject("invalid frame rate: " + err.Error())
 
 		return
 	}
@@ -464,6 +493,18 @@ func (t *FormatTab) onFPSEntry(s string) {
 	}
 
 	t.syncFPSEntry(true)
+}
+
+// reject reports a refused value and calls off a waiting Apply. After Enter
+// the message and the restored field are there to see, so a later Apply is
+// the user's decision.
+func (t *FormatTab) reject(message string) {
+	t.rejected = slices.ContainsFunc([]*commitEntry{t.wEntry, t.hEntry, t.fpsEntry}, func(e *commitEntry) bool {
+		return e != nil && e.leaving
+	})
+	t.applyQueued, t.fromEntry = false, false
+	t.status.SetText(message)
+	t.updateButtons()
 }
 
 // syncFPSEntry writes the staged rate into the exact field of a rate range.
@@ -483,10 +524,12 @@ func (t *FormatTab) syncFPSEntry(submitted bool) {
 
 func (t *FormatTab) stageInterval(iv domain.FrameInterval) {
 	if err := t.vm.SelectInterval(iv); err != nil {
-		t.status.SetText(err.Error())
+		t.reject(err.Error())
 
 		return
 	}
+
+	t.rejected = false
 
 	t.refresh()
 	t.syncFPSSelection()
@@ -558,6 +601,14 @@ func (t *FormatTab) onApply() {
 
 	// Edits belong to the device whose capabilities are shown.
 	if key == "" || key != t.key {
+		return
+	}
+
+	// The tap that ended the typing: the message stays, the fields show what
+	// a further tap sends.
+	if t.rejected {
+		t.rejected = false
+
 		return
 	}
 
@@ -643,6 +694,8 @@ func (t *FormatTab) onRevert() {
 	if t.vm == nil {
 		return
 	}
+
+	t.rejected = false
 
 	// Revert discards typed text too.
 	for _, e := range []*commitEntry{t.wEntry, t.hEntry, t.fpsEntry} {
@@ -749,8 +802,9 @@ func (t *FormatTab) loadIntervals() {
 				t.syncFPSSelection()
 			}
 
-			// Leave an apply's outcome on screen unless there is news.
-			if err != nil || fitted {
+			// Leave an apply's outcome or a refusal on screen unless there
+			// is news.
+			if !t.rejected && (err != nil || fitted) {
 				t.refresh()
 			} else {
 				t.updateButtons()
