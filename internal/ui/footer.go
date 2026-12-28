@@ -30,7 +30,7 @@ func (m *MainWindow) newFooter() *fyne.Container {
 	m.warnText.Hide()
 
 	left := container.NewHBox(m.profileStar, container.NewVBox(m.profileTitle, m.profileState))
-	right := container.NewHBox(m.warnIcon, m.warnText)
+	right := container.NewHBox(m.accessHint, m.warnIcon, m.warnText)
 
 	return container.NewVBox(
 		widget.NewSeparator(),

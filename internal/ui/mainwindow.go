@@ -54,6 +54,10 @@ type MainWindow struct {
 	ptzP   *ControlPanel
 	advP   *ControlPanel
 	format *FormatTab
+	// empty replaces the tabs without a camera; accessHint points at cameras
+	// that cannot be opened while others work.
+	empty      *emptyState
+	accessHint *widget.Button
 
 	// Footer state bar (spec §7): profile context on the left, the
 	// actionable message or the resting dirty warning on the right.
@@ -99,11 +103,12 @@ type MainWindow struct {
 	files func(job func())
 
 	// UI state lives only on the dispatch/UI goroutine — no locks.
-	devices     []app.DeviceView
-	labels      []string
-	selected    string
-	profileName string
-	lib         profileLibrary
+	devices      []app.DeviceView
+	inaccessible []app.InaccessibleCamera
+	labels       []string
+	selected     string
+	profileName  string
+	lib          profileLibrary
 	// traySig describes the tray menu last published.
 	traySig   string
 	snap      *app.ControlsSnapshot
@@ -184,6 +189,9 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.profileState = widget.NewLabel("")
 	m.profileState.Importance = widget.LowImportance
 
+	m.accessHint = widget.NewButtonWithIcon("", theme.WarningIcon(), m.showAccessDetails)
+	m.accessHint.Importance = widget.LowImportance
+	m.empty = newEmptyState()
 	m.footerBar = m.newFooter()
 
 	// Two captioned groups (Camera / Profile) with a hairline divider
@@ -219,7 +227,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		p.sink = sink
 	}
 
-	m.win.SetContent(container.NewStack(container.NewBorder(bar, m.footerBar, nil, nil, m.tabs), sink))
+	m.win.SetContent(container.NewStack(container.NewBorder(bar, m.footerBar, nil, nil, container.NewStack(m.tabs, m.empty.object)), sink))
 	m.win.Resize(fyne.NewSize(880, 640))
 
 	m.actions = &profileActions{m: m}
@@ -243,6 +251,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 
 	m.win.SetCloseIntercept(m.onClose)
 	m.updateActions()
+	m.showAccess()
 
 	return m
 }
@@ -281,8 +290,10 @@ func (m *MainWindow) Start() {
 		}
 	}()
 
-	if devs := m.app.Devices(); len(devs) > 0 {
-		m.dispatch(func() { m.onDevicesChanged(app.DevicesChanged{Devices: devs}) })
+	if devs, inaccessible := m.app.Devices(), m.app.Inaccessible(); len(devs) > 0 || len(inaccessible) > 0 {
+		m.dispatch(func() {
+			m.onDevicesChanged(app.DevicesChanged{Devices: devs, Inaccessible: inaccessible})
+		})
 	}
 
 	m.setupTray()
@@ -446,6 +457,7 @@ func (m *MainWindow) onEvent(ev app.Event) {
 
 func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.devices = ev.Devices
+	m.inaccessible = ev.Inaccessible
 	m.labels = deviceLabels(ev.Devices)
 	m.deviceSel.Options = m.labels
 
@@ -463,6 +475,7 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 	m.updateConnection()
 	m.syncDeviceSelector()
 	m.updateStatusDot()
+	m.showAccess()
 
 	// An apply may have finished without its event reaching the window.
 	if m.profileName == "" && m.selected != "" {
