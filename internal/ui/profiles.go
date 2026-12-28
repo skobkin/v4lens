@@ -157,7 +157,9 @@ func (p *profileActions) askName(title, confirm, initial, problem string, done f
 
 	items := []*widget.FormItem{widget.NewFormItem("Name", entry)}
 	if problem != "" {
-		items = append(items, widget.NewFormItem("", widget.NewLabel(problem)))
+		why := wrappedLabel(problem)
+		why.Resize(fyne.NewSize(formHintWidth, why.MinSize().Height))
+		items = append(items, widget.NewFormItem("", withFixedWidth(formHintWidth, why)))
 	}
 
 	dialog.NewForm(title, confirm, "Cancel", items, func(ok bool) {
@@ -301,7 +303,7 @@ func showApplyResult(res profile.ApplyResult, camera string, win fyne.Window) {
 	head := widget.NewLabel(applySummary(res))
 	head.TextStyle = fyne.TextStyle{Bold: true}
 
-	content := container.NewVBox(head, widget.NewLabel(camera+" — profile "+quoted(res.Profile)))
+	content := container.NewVBox(head, wrappedLabel(camera+" — profile "+quoted(res.Profile)))
 
 	if res.Capture.Attempted || res.Capture.Status == profile.StepFailed {
 		line := "Capture: " + res.Capture.Status.String()
@@ -310,7 +312,7 @@ func showApplyResult(res profile.ApplyResult, camera string, win fyne.Window) {
 			line += " — " + res.Capture.Reason
 		}
 
-		content.Add(widget.NewLabel(line))
+		content.Add(wrappedLabel(line))
 	}
 
 	var applied int
@@ -328,14 +330,34 @@ func showApplyResult(res profile.ApplyResult, camera string, win fyne.Window) {
 			line += " — " + s.Reason
 		}
 
-		content.Add(widget.NewLabel(line))
+		content.Add(wrappedLabel(line))
 	}
 
 	if applied > 0 {
 		content.Add(widget.NewLabel(fmt.Sprintf("%d control(s) applied.", applied)))
 	}
 
-	dialog.ShowCustom("Profile apply result", "Close", applyResultScroll(content, applyResultMaxHeight), win)
+	// The height of wrapped text is known once it has its width.
+	content.Resize(fyne.NewSize(applyResultWidth, content.MinSize().Height))
+	content.Resize(fyne.NewSize(applyResultWidth, content.MinSize().Height))
+
+	report := applyResultScroll(withFixedWidth(applyResultWidth, content), applyResultMaxHeight)
+	dialog.ShowCustom("Profile apply result", "Close", report, win)
+}
+
+// The widths long names and reasons wrap at in dialogs.
+const (
+	applyResultWidth = 480
+	formHintWidth    = 360
+)
+
+// wrappedLabel is for text of unbounded length, which would otherwise widen
+// its dialog past the window.
+func wrappedLabel(text string) *widget.Label {
+	l := widget.NewLabel(text)
+	l.Wrapping = fyne.TextWrapWord
+
+	return l
 }
 
 // applyResultMaxHeight bounds the result dialog viewport in theme units;
