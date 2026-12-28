@@ -332,7 +332,7 @@ func TestSaveProfileKeepsManagedSetOnly(t *testing.T) {
 	h.app.deviceAppeared(identityFor(testKey))
 	h.collect(3, time.Second)
 
-	if err := h.app.SaveProfile(testKey, "Effective"); err != nil {
+	if _, err := h.app.SaveProfile(testKey, "Effective"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 
@@ -404,7 +404,7 @@ func TestSaveProfileOmitsIntervalWithoutCapability(t *testing.T) {
 	app.deviceAppeared(identityFor(testKey))
 	drainAll(events, 300*time.Millisecond)
 
-	if err := app.SaveProfile(testKey, "NoTPF"); err != nil {
+	if _, err := app.SaveProfile(testKey, "NoTPF"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 

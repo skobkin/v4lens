@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"os"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -117,7 +119,7 @@ func (a *App) readControlsSnapshot(ctx context.Context, h device.Handle, key str
 		}
 	}
 
-	values, err := a.readEach(ctx, h, key, ids)
+	values, _, err := a.readEach(ctx, h, key, ids)
 	if err != nil {
 		return ControlsSnapshot{}, err
 	}
@@ -132,18 +134,25 @@ func (a *App) readControlsSnapshot(ctx context.Context, h device.Handle, key str
 }
 
 // readEach reads controls one at a time so that a single failing control
-// costs only its own value. Only losing the device aborts.
-func (a *App) readEach(ctx context.Context, h device.Handle, key string, ids []uint32) ([]domain.ControlValue, error) {
+// costs only its own value; those are returned in failed. Only losing the
+// device aborts.
+func (a *App) readEach(ctx context.Context, h device.Handle, key string, ids []uint32) (values []domain.ControlValue, failed []uint32, err error) {
 	out := make([]domain.ControlValue, 0, len(ids))
 
 	for _, id := range ids {
 		v, err := h.ReadControls(ctx, []uint32{id})
 		if deviceGone(err) {
-			return nil, err
+			return nil, nil, err
 		}
 
 		if err != nil {
-			a.log.Warn("control read failed, skipping", "device", key, "control", id, "err", err)
+			level := slog.LevelDebug
+			if a.firstReadFailure(key, id) {
+				level = slog.LevelWarn
+			}
+
+			a.log.Log(ctx, level, "control read failed, skipping", "device", key, "control", id, "err", err)
+			failed = append(failed, id)
 
 			continue
 		}
@@ -151,7 +160,27 @@ func (a *App) readEach(ctx context.Context, h device.Handle, key string, ids []u
 		out = append(out, v...)
 	}
 
-	return out, nil
+	return out, failed, nil
+}
+
+// firstReadFailure reports whether this is the control's first failed read
+// since the device connected, so a broken control does not fill the log.
+func (a *App) firstReadFailure(key string, id uint32) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	e := a.devices[key]
+	if e == nil || e.readFailed[id] {
+		return false
+	}
+
+	if e.readFailed == nil {
+		e.readFailed = map[uint32]bool{}
+	}
+
+	e.readFailed[id] = true
+
+	return true
 }
 
 // readFormatSnapshot needs the effective configuration; missing input or
@@ -175,7 +204,9 @@ func (a *App) readFormatSnapshot(ctx context.Context, h device.Handle, key strin
 	return FormatSnapshot{Key: key, Inputs: inputs, Formats: formats, Active: active}, nil
 }
 
-// deviceGone reports an error meaning the device itself is no longer there.
+// deviceGone reports an error meaning the device itself is no longer there,
+// or its handle was closed under the caller.
 func deviceGone(err error) bool {
-	return errors.Is(err, unix.ENODEV) || errors.Is(err, domain.ErrDisconnected)
+	return errors.Is(err, unix.ENODEV) || errors.Is(err, domain.ErrDisconnected) ||
+		errors.Is(err, unix.EBADF) || errors.Is(err, os.ErrClosed)
 }

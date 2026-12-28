@@ -41,7 +41,7 @@ func (p *profileActions) save() {
 		return
 	}
 
-	if err := p.app.SaveProfile(key, name); err != nil {
+	if _, err := p.app.SaveProfile(key, name); err != nil {
 		dialog.ShowError(err, p.win)
 
 		return
@@ -74,7 +74,7 @@ func (p *profileActions) saveAs() {
 				return
 			}
 
-			if err := p.app.SaveProfile(key, name); err != nil {
+			if _, err := p.app.SaveProfile(key, name); err != nil {
 				dialog.ShowError(err, p.win)
 
 				return

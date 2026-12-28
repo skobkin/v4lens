@@ -235,7 +235,7 @@ func TestSaveWithoutReadableFormat(t *testing.T) {
 		h.readErr[0x00980901] = errors.New("boom")
 	})
 
-	if err := a.SaveProfile(testKey, "NoFormat"); err != nil {
+	if _, err := a.SaveProfile(testKey, "NoFormat"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 
@@ -278,7 +278,7 @@ func TestApplyResultCarriesRequestedName(t *testing.T) {
 func TestRenameToTrailingDotKeepsProfileAndDefault(t *testing.T) {
 	a, _, _ := hookApp(t, nil)
 
-	if err := a.SaveProfile(testKey, "foo"); err != nil {
+	if _, err := a.SaveProfile(testKey, "foo"); err != nil {
 		t.Fatal(err)
 	}
 

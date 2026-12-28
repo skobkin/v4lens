@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -126,6 +127,9 @@ type devEntry struct {
 	// passive determinant of the uncertain Possibly-in-use state (D019).
 	// Refreshed from the /proc scan every monitor cycle.
 	holder string
+
+	// readFailed holds the controls whose read failure was already logged.
+	readFailed map[uint32]bool
 }
 
 // New builds the App, loading preferences (falling back to defaults with a
@@ -691,10 +695,14 @@ func (a *App) notifyAllowed(key string) bool {
 // SaveProfile captures the device's EFFECTIVE state into a profile
 // (UI_UX_SPEC: Save stores read-back state, never unconfirmed intent).
 // Only the profile-managed control set is persisted.
-func (a *App) SaveProfile(key, name string) error {
+//
+// unread names the controls that could not be read. Each keeps its value
+// from the existing profile of this name, if there is one. Save fails when
+// the device is gone or none of the controls can be read.
+func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 	sess, identity, err := a.entryFor(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	ctx := context.Background()
@@ -702,8 +710,11 @@ func (a *App) SaveProfile(key, name string) error {
 	var (
 		// The interval rides along only when the device actually reports
 		// one (no timeperframe capability -> it is nil).
-		capture  *domain.CaptureConfig
-		settings []profile.ControlSetting
+		capture *domain.CaptureConfig
+		ids     []uint32
+		values  []domain.ControlValue
+		failed  []uint32
+		keep    = map[uint32]string{}
 	)
 
 	err = sess.Do(ctx, func(h device.Handle) error {
@@ -723,9 +734,6 @@ func (a *App) SaveProfile(key, name string) error {
 			return err
 		}
 
-		var ids []uint32
-		keep := map[uint32]string{}
-
 		for _, d := range descs {
 			if d.Persistable() {
 				ids = append(ids, d.ID)
@@ -733,21 +741,37 @@ func (a *App) SaveProfile(key, name string) error {
 			}
 		}
 
-		values, err := a.readEach(ctx, h, key, ids)
-		if err != nil {
-			return err
-		}
+		values, failed, err = a.readEach(ctx, h, key, ids)
 
-		settings = make([]profile.ControlSetting, 0, len(values))
-
-		for _, v := range values {
-			settings = append(settings, profile.ControlSetting{ID: v.ID, Name: keep[v.ID], Value: v})
-		}
-
-		return nil
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("read effective state: %w", err)
+		return nil, fmt.Errorf("read effective state: %w", err)
+	}
+
+	if len(ids) > 0 && len(values) == 0 {
+		return nil, errors.New("read effective state: no control could be read")
+	}
+
+	// An unplug during the reads must not overwrite a good profile.
+	if current, err := a.sessionFor(key); err != nil || current != sess {
+		return nil, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
+	}
+
+	settings := make([]profile.ControlSetting, 0, len(ids))
+
+	for _, v := range values {
+		settings = append(settings, profile.ControlSetting{ID: v.ID, Name: keep[v.ID], Value: v})
+	}
+
+	if len(failed) > 0 {
+		settings = append(settings, a.previousSettings(key, name, failed)...)
+		order := func(s profile.ControlSetting) int { return slices.Index(ids, s.ID) }
+		slices.SortFunc(settings, func(x, y profile.ControlSetting) int { return order(x) - order(y) })
+
+		for _, id := range failed {
+			unread = append(unread, keep[id])
+		}
 	}
 
 	p := &profile.Profile{
@@ -758,12 +782,35 @@ func (a *App) SaveProfile(key, name string) error {
 	}
 
 	if err := a.opts.Profiles.Save(key, p); err != nil {
-		return err
+		return nil, err
 	}
 
 	a.log.Info("profile saved", "device", key, "profile", name)
 
-	return nil
+	return unread, nil
+}
+
+// previousSettings returns what the stored profile holds for the given
+// controls.
+func (a *App) previousSettings(key, name string, ids []uint32) []profile.ControlSetting {
+	old, err := a.opts.Profiles.Load(key, name)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			a.log.Warn("previous profile unreadable", "device", key, "profile", name, "err", err)
+		}
+
+		return nil
+	}
+
+	var out []profile.ControlSetting
+
+	for _, s := range old.Controls {
+		if slices.Contains(ids, s.ID) {
+			out = append(out, s)
+		}
+	}
+
+	return out
 }
 
 // Profiles lists stored profile names for one device.

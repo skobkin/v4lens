@@ -65,7 +65,7 @@ func TestDeletingTheDefaultProfileClearsDefault(t *testing.T) {
 	a, _, _ := hookApp(t, nil)
 
 	for _, n := range []string{"Desk", "Other"} {
-		if err := a.SaveProfile(testKey, n); err != nil {
+		if _, err := a.SaveProfile(testKey, n); err != nil {
 			t.Fatal(err)
 		}
 	}
