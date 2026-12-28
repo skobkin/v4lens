@@ -64,6 +64,11 @@ type PreviewWindow struct {
 	pillCenter  *fyne.Container
 	overIcon    *widget.Icon
 	overTxt     *widget.Label
+	retryBtn    *widget.Button
+
+	// failed says the window shows a state only a restart leaves (UI
+	// goroutine only).
+	failed bool
 
 	// fps measurement window (UI goroutine only).
 	frames   int
@@ -113,7 +118,9 @@ func NewPreviewWindow(fa fyne.App, mgr *preview.Manager,
 	w.overTxt.TextStyle = fyne.TextStyle{Italic: true}
 
 	w.pill = newPill(container.NewHBox(w.overIcon, w.overTxt))
-	w.pillCenter = container.NewCenter(w.pill)
+	w.retryBtn = widget.NewButtonWithIcon("Try again", theme.ViewRefreshIcon(), w.retryIfFailed)
+	w.retryBtn.Hide()
+	w.pillCenter = container.NewCenter(container.NewVBox(w.pill, container.NewCenter(w.retryBtn)))
 
 	shade := canvas.NewRectangle(shadeColor())
 	w.overlay = container.NewStack(shade, w.pillCenter)
@@ -156,29 +163,36 @@ func (w *PreviewWindow) Show(key string) {
 	go w.start(key)
 }
 
-// restartFor switches the window to another device: stop the old pipeline
-// asynchronously, then start the new one.
+// restartFor replaces the pipeline with a fresh one for key (another device,
+// or a retry of the same one). The old pipeline is detached at once and torn
+// down in the background; start waits for it before reopening its device.
 func (w *PreviewWindow) restartFor(key string) {
-	old := w.currentPipe()
 	oldKey := w.key
+
+	w.mu.Lock()
+	w.pipe = nil
+	w.mu.Unlock()
+
+	w.mgr.StopKeyAsync(oldKey)
+
+	// The old device no longer streams: let the status monitor drop its
+	// Previewing state now, not on its next cycle.
+	if w.onStopped != nil {
+		w.onStopped()
+	}
 
 	w.key = key
 	w.setStarting()
 	w.setImage(nil)
 
-	go func() {
-		if old != nil {
-			w.mgr.StopKey(oldKey)
+	go w.start(key)
+}
 
-			// The old device no longer streams: let the status monitor
-			// drop its Previewing state now, not on its next cycle.
-			if w.onStopped != nil {
-				w.onStopped()
-			}
-		}
-
-		w.start(key)
-	}()
+// retryIfFailed restarts a preview that shows a failure. Never automatic.
+func (w *PreviewWindow) retryIfFailed() {
+	if w.failed {
+		w.restartFor(w.key)
+	}
 }
 
 // start resolves the effective capture config and starts the pipeline.
@@ -241,8 +255,10 @@ func (w *PreviewWindow) currentPipe() *preview.Pipeline {
 	return w.pipe
 }
 
-// setFailure renders a startup error in the state bar.
+// setFailure renders a startup error.
 func (w *PreviewWindow) setFailure(err error) {
+	w.setOverlay(theme.ErrorIcon(), err.Error())
+	w.offerRetry(true)
 	w.statusDot.SetColor(theme.ColorNameError)
 	w.statusState.SetText("Error")
 	w.statusInfo.SetText(err.Error())
@@ -250,7 +266,7 @@ func (w *PreviewWindow) setFailure(err error) {
 }
 
 // consume forwards pipeline events to the UI goroutine until the window is
-// closed.
+// closed or the pipeline is stopped.
 func (w *PreviewWindow) consume(p *preview.Pipeline) {
 	events := p.Events()
 
@@ -264,13 +280,22 @@ func (w *PreviewWindow) consume(p *preview.Pipeline) {
 				return
 			}
 
-			w.dispatchEvent(ev)
+			w.dispatchEvent(p, ev)
+
+			if ev.State == preview.StateStopped {
+				return
+			}
 		}
 	}
 }
 
-func (w *PreviewWindow) dispatchEvent(ev preview.Event) {
-	w.dispatch(func() { w.applyEvent(ev) })
+func (w *PreviewWindow) dispatchEvent(p *preview.Pipeline, ev preview.Event) {
+	w.dispatch(func() {
+		// Events of a replaced pipeline may still be queued.
+		if w.currentPipe() == p {
+			w.applyEvent(ev)
+		}
+	})
 }
 
 // applyEvent updates all widgets from one pipeline event (UI goroutine).
@@ -278,6 +303,7 @@ func (w *PreviewWindow) applyEvent(ev preview.Event) {
 	switch ev.State {
 	case preview.StateStreaming:
 		w.setImage(ev.Img)
+		w.offerRetry(false)
 		w.overlay.Hide()
 		w.tickFPS()
 		w.setStatus(ev)
@@ -287,6 +313,7 @@ func (w *PreviewWindow) applyEvent(ev preview.Event) {
 			w.setImage(ev.Img)
 		}
 
+		w.offerRetry(false)
 		w.setOverlay(theme.SettingsIcon(), "Reconfiguring format…")
 		w.setStatus(ev)
 		w.resetFPS()
@@ -298,6 +325,7 @@ func (w *PreviewWindow) applyEvent(ev preview.Event) {
 		}
 
 		w.setOverlay(icon, ev.Detail)
+		w.offerRetry(true)
 		w.setStatus(ev)
 		w.resetFPS()
 
@@ -316,8 +344,23 @@ func (w *PreviewWindow) setStatus(ev preview.Event) {
 	w.statusInfo.Refresh()
 }
 
-// setStarting resets the bar to the neutral starting state.
+// offerRetry shows or hides the manual restart.
+func (w *PreviewWindow) offerRetry(failed bool) {
+	w.failed = failed
+
+	if failed {
+		w.retryBtn.Show()
+	} else {
+		w.retryBtn.Hide()
+	}
+
+	w.pillCenter.Refresh()
+}
+
+// setStarting resets the window to the neutral starting state.
 func (w *PreviewWindow) setStarting() {
+	w.offerRetry(false)
+	w.overlay.Hide()
 	w.statusDot.SetColor(theme.ColorNameDisabled)
 	w.statusState.SetText("Starting…")
 	w.statusInfo.SetText("")

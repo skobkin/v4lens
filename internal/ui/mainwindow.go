@@ -366,6 +366,7 @@ func (m *MainWindow) previewDevice(key string) {
 
 	if m.previewWin != nil {
 		if m.previewWin.key == key {
+			m.previewWin.retryIfFailed()
 			m.previewWin.win.RequestFocus()
 
 			return
