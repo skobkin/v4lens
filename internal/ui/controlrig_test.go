@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,14 +36,15 @@ const (
 // controlRig is the main window over the real app layer and fake cameras.
 // UI dispatches are queued and run on the test goroutine by until.
 type controlRig struct {
-	t     *testing.T
-	a     *app.App
-	m     *MainWindow
-	store *profile.Store
-	q     chan func()
-	sys   string
-	cams  []*rigCam
-	roots device.Roots
+	t         *testing.T
+	a         *app.App
+	m         *MainWindow
+	store     *profile.Store
+	q         chan func()
+	sys       string
+	cams      []*rigCam
+	roots     device.Roots
+	unplugged []*atomic.Bool
 	// log holds the app layer's log.
 	log *syncBuffer
 }
@@ -305,6 +307,7 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 
 	cards := map[string]string{}
 	nodes := map[string]*rigCam{}
+	gone := map[string]*atomic.Bool{}
 
 	for i, opts := range cams {
 		n := fmt.Sprintf("video%d", i)
@@ -322,6 +325,9 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 		cam := &rigCam{Backend: fakebackend.New(opts)}
 		cards[node], nodes[node] = opts.Card, cam
 		r.cams = append(r.cams, cam)
+
+		gone[node] = &atomic.Bool{}
+		r.unplugged = append(r.unplugged, gone[node])
 	}
 
 	cfg := config.NewStore(filepath.Join(root, "config.yaml"))
@@ -332,6 +338,10 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 		DevDir:      filepath.Join(root, "dev"),
 		CheckNode:   func(string, string) bool { return true },
 		Classify: func(n string) (device.NodeClass, error) {
+			if gone[n].Load() {
+				return device.NodeClass{}, os.ErrNotExist
+			}
+
 			return device.NodeClass{Card: cards[n], SinglePlanar: true}, nil
 		},
 	}
@@ -479,17 +489,11 @@ func drag(s *widget.Slider, v float64) {
 	s.OnChangeEnded(v)
 }
 
-// unplug removes the i-th camera from sysfs.
+// unplug takes the i-th camera away. Removing its sysfs files would let a scan
+// find half of it, so its node stops answering instead, which a scan sees
+// either way or not at all.
 func (r *controlRig) unplug(i int) {
-	r.t.Helper()
-
-	if err := os.Remove(filepath.Join(r.sys, fmt.Sprintf("video%d", i), "device")); err != nil {
-		r.t.Fatal(err)
-	}
-
-	if err := os.Remove(filepath.Join(r.sys, fmt.Sprintf("video%d", i))); err != nil {
-		r.t.Fatal(err)
-	}
+	r.unplugged[i].Store(true)
 }
 
 func footerHas(r *controlRig, parts ...string) bool {

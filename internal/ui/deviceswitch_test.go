@@ -2,9 +2,6 @@ package ui
 
 import (
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,18 +100,7 @@ func TestFailedSnapshotIsShown(t *testing.T) {
 
 // replug brings an unplugged camera back.
 func (r *controlRig) replug(i int) {
-	r.t.Helper()
-
-	node := filepath.Join(r.sys, fmt.Sprintf("video%d", i))
-	dev := filepath.Join(filepath.Dir(r.sys), "devices", fmt.Sprintf("cam%d", i))
-
-	if err := os.Mkdir(node, 0o750); err != nil {
-		r.t.Fatal(err)
-	}
-
-	if err := os.Symlink(dev, filepath.Join(node, "device")); err != nil {
-		r.t.Fatal(err)
-	}
+	r.unplugged[i].Store(false)
 }
 
 func TestUnplugDuringAWriteDisablesEverything(t *testing.T) {
