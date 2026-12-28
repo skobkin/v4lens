@@ -809,9 +809,8 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 			p.Update(ev.Descriptors, ev.Values, m.isUnsettled, older)
 		}
 	default:
-		// Writes made for the old layout may not fit the new one.
 		if previous != nil {
-			m.resetCoalescer()
+			m.dropStaleWrites(previous.Descriptors, ev.Descriptors)
 		}
 
 		m.rebuildPanels()
@@ -1071,6 +1070,21 @@ func (m *MainWindow) resetCoalescer() {
 		m.coalescer.Reset()
 		m.updateFooter()
 	}
+}
+
+// dropStaleWrites discards the waiting writes of controls that changed with
+// the layout; they may not fit the new one.
+func (m *MainWindow) dropStaleWrites(before, after []domain.ControlDescriptor) {
+	if m.coalescer == nil {
+		return
+	}
+
+	m.coalescer.Drop(func(id uint32) bool {
+		same := func(d domain.ControlDescriptor) bool { return d.ID == id }
+		i, j := slices.IndexFunc(before, same), slices.IndexFunc(after, same)
+
+		return i < 0 || j < 0 || !sameControl(before[i], after[j])
+	})
 }
 
 // unsettledWrites counts the writes still on their way to the device.

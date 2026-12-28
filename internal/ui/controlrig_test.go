@@ -56,6 +56,9 @@ type rigCam struct {
 	readGate, readHeld chan struct{}
 	readDelay          time.Duration
 	enums              int
+	// volatileInactive reports inactive controls as volatile too, as a
+	// driver with an automatic mode does.
+	volatileInactive bool
 }
 
 func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
@@ -99,9 +102,19 @@ func (c *rigCam) ReadControls(ctx context.Context, ids []uint32) ([]domain.Contr
 func (c *rigCam) EnumerateControls(ctx context.Context) ([]domain.ControlDescriptor, error) {
 	c.mu.Lock()
 	c.enums++
+	volatile := c.volatileInactive
 	c.mu.Unlock()
 
-	return c.Backend.EnumerateControls(ctx)
+	descs, err := c.Backend.EnumerateControls(ctx)
+
+	for i := range descs {
+		if volatile && descs[i].CurFlags.Has(domain.FlagInactive) {
+			descs[i].Flags |= domain.FlagVolatile | domain.FlagInactive
+			descs[i].CurFlags |= domain.FlagVolatile
+		}
+	}
+
+	return descs, err
 }
 
 func (c *rigCam) enumerations() int {
