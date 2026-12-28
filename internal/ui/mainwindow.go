@@ -945,7 +945,13 @@ func (m *MainWindow) profileDiffs() int {
 		return -1
 	}
 
-	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values}
+	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values, Inactive: map[uint32]bool{}}
+
+	for _, d := range m.snap.Descriptors {
+		if d.CurFlags.Has(domain.FlagInactive) {
+			snapshot.Inactive[d.ID] = true
+		}
+	}
 
 	// A profile without a capture section needs no format snapshot.
 	if p.Capture != nil {

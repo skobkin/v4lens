@@ -11,6 +11,9 @@ import (
 type DeviceSnapshot struct {
 	Capture  domain.CaptureConfig
 	Controls map[uint32]domain.ControlValue
+	// Inactive lists controls another setting currently overrides; their
+	// values do not make a profile differ.
+	Inactive map[uint32]bool
 }
 
 // DiffKind distinguishes capture-config diffs from control diffs.
@@ -49,6 +52,10 @@ func Dirty(p *Profile, snap DeviceSnapshot) []DiffEntry {
 	}
 
 	for _, s := range p.Controls {
+		if snap.Inactive[s.ID] {
+			continue
+		}
+
 		v, ok := snap.Controls[s.ID]
 		if !ok {
 			out = append(out, DiffEntry{

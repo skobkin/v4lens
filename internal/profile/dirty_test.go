@@ -107,3 +107,19 @@ func TestDirtyIgnoresUnmanagedControls(t *testing.T) {
 		t.Fatalf("unmanaged control leaked into diff: %v", got)
 	}
 }
+
+func TestDirtyIgnoresInactiveControls(t *testing.T) {
+	p := &Profile{Controls: []ControlSetting{
+		{ID: 1, Value: domain.NewIntValue(1, domain.TypeInteger, 5)},
+		{ID: 2, Value: domain.NewIntValue(2, domain.TypeInteger, 5)},
+	}}
+
+	got := Dirty(p, DeviceSnapshot{
+		Controls: map[uint32]domain.ControlValue{1: domain.NewIntValue(1, domain.TypeInteger, 9)},
+		Inactive: map[uint32]bool{1: true, 2: true},
+	})
+
+	if len(got) != 0 {
+		t.Fatalf("inactive controls reported: %+v", got)
+	}
+}
