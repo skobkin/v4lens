@@ -258,8 +258,7 @@ func (r *baseRenderer) guard() func() {
 	return func() { r.echo = false }
 }
 
-// commit routes a confirmed write; MODIFY_LAYOUT controls never ride the
-// coalescer — they always take the exclusive path.
+// commit routes a confirmed write.
 func (r *baseRenderer) commit(v domain.ControlValue) {
 	if r.detached {
 		return
@@ -274,16 +273,10 @@ func (r *baseRenderer) commit(v domain.ControlValue) {
 	}
 }
 
-// offer routes a coalescable write; MODIFY_LAYOUT controls bypass the
-// coalescer entirely (layout changes cannot be a live slider stream).
+// offer routes a coalescable write. A layout change cannot be a live stream,
+// so MODIFY_LAYOUT controls are written on commit only.
 func (r *baseRenderer) offer(v domain.ControlValue) {
-	if r.desc.Flags.Has(domain.FlagModifyLayout) {
-		r.commit(v)
-
-		return
-	}
-
-	if !r.detached && r.hooks.Offer != nil {
+	if !r.detached && !r.desc.Flags.Has(domain.FlagModifyLayout) && r.hooks.Offer != nil {
 		r.hooks.Offer(r.desc.ID, v)
 	}
 }

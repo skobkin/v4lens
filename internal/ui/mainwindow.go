@@ -967,16 +967,23 @@ func (m *MainWindow) controlHooks() Hooks {
 			m.writeQueued()
 
 			d := m.descriptorOf(id)
+			layout := d != nil && d.Flags.Has(domain.FlagModifyLayout)
+
+			var err error
 
 			switch {
+			case m.isAction(id) && layout:
+				err = m.coalescer.PressLayout(id, v, m.layoutWriter(m.selected))
 			case m.isAction(id):
-				if err := m.coalescer.Press(id, v); err != nil {
-					m.lastMsg = fmt.Sprintf("Write failed: %v", err)
-				}
-			case d != nil && d.Flags.Has(domain.FlagModifyLayout):
+				err = m.coalescer.Press(id, v)
+			case layout:
 				m.coalescer.CommitLayout(id, v, m.layoutWriter(m.selected))
 			default:
 				m.coalescer.Commit(id, v)
+			}
+
+			if err != nil {
+				m.lastMsg = fmt.Sprintf("Write failed: %v", err)
 			}
 
 			m.updateFooter()

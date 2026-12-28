@@ -368,9 +368,15 @@ func TestModifyLayoutBypassesCoalescer(t *testing.T) {
 
 	slider := find[*widget.Slider](r.Object())
 
-	// A MODIFY_LAYOUT control never rides the coalescer: dragging routes
-	// straight to the exclusive commit path.
+	// A MODIFY_LAYOUT control is written on release only, never during the
+	// drag.
 	slider.OnChanged(3)
+
+	if offers != 0 || commits != 0 {
+		t.Fatalf("during the drag: offers=%d commits=%d", offers, commits)
+	}
+
+	slider.OnChangeEnded(3)
 
 	if offers != 0 || commits != 1 {
 		t.Fatalf("offers=%d commits=%d", offers, commits)
