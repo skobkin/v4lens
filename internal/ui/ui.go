@@ -33,6 +33,7 @@ const appID = "in.skobk.in.v4lens"
 // single-instance lock.
 func Run(
 	a *app.App, previews *preview.Manager, dirs platform.Dirs, background bool, executable string, log *slog.Logger,
+	setLogLevel func(name string) bool,
 ) (restart bool) {
 	// Nothing injects the metadata from outside the binary — the identity
 	// and version come from buildinfo, so they are set here, before app
@@ -58,6 +59,7 @@ func Run(
 	fa.SetIcon(resources.CameraIcon)
 
 	m := NewMainWindow(fa, a, dirs, log)
+	m.setLogLevel = setLogLevel
 
 	if previews != nil {
 		m.SetPreviewManager(previews)

@@ -156,6 +156,10 @@ func (m *MainWindow) onProfilesLoaded(data profileData) {
 	m.lib.profileData = data
 	m.lib.loading = false
 
+	if m.prefsWin != nil {
+		m.prefsWin.autostartRead(data.autostart)
+	}
+
 	// A profile removed behind our back is no longer selected.
 	names, listed := data.names[m.selected]
 	if listed && m.profileName != "" && !slices.Contains(names, m.profileName) {

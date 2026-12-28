@@ -89,6 +89,8 @@ type MainWindow struct {
 	// presentation (dialogs).
 	windowHidden bool
 	notify       func(*fyne.Notification)
+	// setLogLevel switches the running logger; nil leaves it alone.
+	setLogLevel func(name string) bool
 
 	// upd is the update-check and self-update state (D020).
 	upd updateState
@@ -758,8 +760,22 @@ func (m *MainWindow) onProfileSelected(option string) {
 
 // showPreferences opens the preferences window (overflow menu and tray).
 func (m *MainWindow) showPreferences() {
-	m.prefsWin = NewPreferencesWindow(m.fa, m.app)
-	m.prefsWin.Show()
+	if p := m.prefsWin; p != nil {
+		p.Show()
+		p.win.RequestFocus()
+
+		return
+	}
+
+	p := NewPreferencesWindow(m)
+	p.win.SetOnClosed(func() {
+		if m.prefsWin == p {
+			m.prefsWin = nil
+		}
+	})
+
+	m.prefsWin = p
+	p.Show()
 }
 
 // showOverflow opens the profile/preference action menu right under the

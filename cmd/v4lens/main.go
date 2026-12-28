@@ -201,5 +201,5 @@ func run(executable string, resolveErr error) (restart bool, err error) {
 
 	// ui.Run subscribes the window to the bus and starts the application
 	// layer afterwards, so initial discovery events reach the UI.
-	return ui.Run(application, previews, dirs, *background, executable, logger), nil
+	return ui.Run(application, previews, dirs, *background, executable, logger, mgr.SetLevel), nil
 }

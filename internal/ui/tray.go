@@ -208,13 +208,7 @@ func (m *MainWindow) toggleAutostart() {
 	m.updateFooter()
 
 	m.files(func() {
-		var err error
-
-		if platform.AutostartEnabled(m.dirs) {
-			err = platform.DisableAutostart(m.dirs)
-		} else {
-			err = platform.EnableAutostart(m.dirs)
-		}
+		err := setAutostart(m.dirs, !platform.AutostartEnabled(m.dirs))
 
 		m.dispatch(func() {
 			if err != nil {

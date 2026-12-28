@@ -480,7 +480,7 @@ func TestPreferencesWindowCheckUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := NewPreferencesWindow(f.window.fa, f.app)
+	p := NewPreferencesWindow(f.window)
 
 	if !p.checkUpdates.Checked {
 		t.Fatal("the check must be seeded from the preference")

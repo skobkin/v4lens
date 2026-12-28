@@ -3,19 +3,29 @@ package ui
 import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
-	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/platform"
 )
 
 // logLevels are the accepted slog level names.
 var logLevels = []string{"debug", "info", "warn", "error"}
 
+// setAutostart writes or removes the autostart entry, the one record of
+// "Start with system". The tray and the preferences both go through it.
+func setAutostart(dirs platform.Dirs, enabled bool) error {
+	if enabled {
+		return platform.EnableAutostart(dirs)
+	}
+
+	return platform.DisableAutostart(dirs)
+}
+
 // PreferencesWindow edits the persisted preference set. Changes save on
-// Apply; the autostart .desktop sync for "Start with system" is owned by
-// the platform integration (it applies whenever the pref changes).
+// Apply.
 type PreferencesWindow struct {
-	app *app.App
+	m   *MainWindow
 	win fyne.Window
 
 	startWithSystem *widget.Check
@@ -25,20 +35,23 @@ type PreferencesWindow struct {
 	logToFile       *widget.Check
 	checkUpdates    *widget.Check
 	applyBtn        *widget.Button
+	// autostart is the entry's state as last read.
+	autostart bool
 }
 
 // NewPreferencesWindow builds (but does not show) the preferences window,
-// seeded from the current prefs.
-func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
-	prefs := a.Prefs()
+// seeded from the current prefs and the autostart entry.
+func NewPreferencesWindow(m *MainWindow) *PreferencesWindow {
+	prefs := m.app.Prefs()
 
 	p := &PreferencesWindow{
-		app: a,
-		win: fa.NewWindow("V4Lens Preferences"),
+		m:   m,
+		win: m.fa.NewWindow("V4Lens Preferences"),
 	}
 
+	// Disabled until the entry has been read.
 	p.startWithSystem = widget.NewCheck("Start with system", nil)
-	p.startWithSystem.SetChecked(prefs.StartWithSystem)
+	p.startWithSystem.Disable()
 
 	p.applyOnStart = widget.NewCheck("Apply default profiles on start", nil)
 	p.applyOnStart.SetChecked(prefs.ApplyOnStart)
@@ -49,7 +62,7 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 	p.logLevel = widget.NewSelect(logLevels, nil)
 	p.logLevel.SetSelected(prefs.LogLevel)
 
-	p.logToFile = widget.NewCheck("Write log to file (XDG state)", nil)
+	p.logToFile = widget.NewCheck("Write log to file (takes effect after restart)", nil)
 	p.logToFile.SetChecked(prefs.LogToFile)
 
 	p.checkUpdates = widget.NewCheck("Check for updates automatically", nil)
@@ -73,6 +86,16 @@ func NewPreferencesWindow(fa fyne.App, a *app.App) *PreferencesWindow {
 
 	p.win.Resize(fyne.NewSize(420, 340))
 
+	m.files(func() {
+		enabled := platform.AutostartEnabled(m.dirs)
+
+		m.dispatch(func() {
+			p.autostart = enabled
+			p.startWithSystem.SetChecked(enabled)
+			p.startWithSystem.Enable()
+		})
+	})
+
 	return p
 }
 
@@ -81,24 +104,68 @@ func (p *PreferencesWindow) Show() {
 	p.win.Show()
 }
 
-func (p *PreferencesWindow) apply() {
-	prefs := p.app.Prefs()
-	prefs.StartWithSystem = p.startWithSystem.Checked
-	prefs.ApplyOnStart = p.applyOnStart.Checked
-	prefs.NotifyApplyIssues = p.notifyIssues.Checked
-	prefs.LogToFile = p.logToFile.Checked
-	prefs.CheckUpdates = p.checkUpdates.Checked
-
-	if p.logLevel.Selected != "" {
-		prefs.LogLevel = p.logLevel.Selected
-	}
-
-	if err := p.app.UpdatePrefs(prefs); err != nil {
-		p.applyBtn.Importance = widget.DangerImportance
-		p.applyBtn.SetText("Save failed")
-
+// autostartRead follows a change of the entry made elsewhere; a box the user
+// has changed stays while the entry does.
+func (p *PreferencesWindow) autostartRead(enabled bool) {
+	if p.startWithSystem.Disabled() || enabled == p.autostart {
 		return
 	}
 
-	p.win.Close()
+	p.autostart = enabled
+	p.startWithSystem.SetChecked(enabled)
+}
+
+func (p *PreferencesWindow) apply() {
+	m := p.m
+
+	// An entry not yet read is left alone.
+	writeEntry, wantEntry := !p.startWithSystem.Disabled(), p.startWithSystem.Checked
+	applyOnStart, notify := p.applyOnStart.Checked, p.notifyIssues.Checked
+	toFile, checkUpdates := p.logToFile.Checked, p.checkUpdates.Checked
+	level := p.logLevel.Selected
+
+	m.files(func() {
+		var entryErr error
+		if writeEntry {
+			entryErr = setAutostart(m.dirs, wantEntry)
+		}
+
+		enabled := platform.AutostartEnabled(m.dirs)
+
+		prefs := m.app.Prefs()
+		prefs.ApplyOnStart = applyOnStart
+		prefs.NotifyApplyIssues = notify
+		prefs.LogToFile = toFile
+		prefs.CheckUpdates = checkUpdates
+
+		if level != "" {
+			prefs.LogLevel = level
+		}
+
+		saveErr := m.app.UpdatePrefs(prefs)
+
+		m.dispatch(func() {
+			if m.setLogLevel != nil && level != "" {
+				m.setLogLevel(level)
+			}
+
+			m.refreshProfiles()
+
+			if writeEntry {
+				p.autostart = enabled
+			}
+
+			switch {
+			case saveErr != nil:
+				p.applyBtn.Importance = widget.DangerImportance
+				p.applyBtn.SetText("Save failed")
+				dialog.ShowError(saveErr, p.win)
+			case entryErr != nil:
+				p.startWithSystem.SetChecked(enabled)
+				dialog.ShowError(entryErr, p.win)
+			default:
+				p.win.Close()
+			}
+		})
+	})
 }
