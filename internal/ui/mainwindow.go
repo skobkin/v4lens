@@ -391,6 +391,7 @@ func (m *MainWindow) previewDevice(key string) {
 	}
 
 	m.clearMessage()
+	m.updateFooter()
 
 	if key != m.selected {
 		m.selectDevice(key)

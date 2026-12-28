@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"bytes"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -191,4 +193,35 @@ func TestTrayIsRebuiltOnlyForChanges(t *testing.T) {
 	if len(tray.menus) == n {
 		t.Fatal("another camera did not rebuild the tray")
 	}
+}
+
+// Older versions recorded names with leading or trailing "-" and "." that the
+// file name lost.
+func TestOldNameOfADefaultShowsAsListed(t *testing.T) {
+	r := newControlRigWith(t, func(r *controlRig, key string) {
+		r.save(key, brightProfile("foo", 70))
+
+		path, err := r.store.Path(key, "foo")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := os.ReadFile(path) //nolint:gosec // test file
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data = bytes.Replace(data, []byte("name: foo"), []byte("name: -foo."), 1)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := r.a.SetDefaultProfile(key, "-foo."); err != nil {
+			t.Fatal(err)
+		}
+	}, rigCamera("Cam A"))
+
+	r.until("it shows under its listed name", func() bool {
+		return r.shows("foo") && r.m.defaultMark.Visible()
+	})
 }
