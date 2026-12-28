@@ -371,6 +371,8 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 		beforeStart(r, identities[0].Key)
 	}
 
+	reads := countReads(t, a)
+
 	a.Start()
 
 	t.Cleanup(func() {
@@ -387,10 +389,56 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 	}
 
 	r.until("the first device is shown", func() bool { return r.m.snap != nil && r.m.fmtSnap != nil })
-	// Connecting and selecting both publish a snapshot; let both arrive.
-	r.drain(100 * time.Millisecond)
+	// Connecting and selecting both read the camera; a test that starts before
+	// both results are in can have the later one overwrite what it sets up.
+	r.until("the start-up reads arrive", func() bool {
+		n, last := reads(r.keyOf(0))
+
+		return n >= 2 && r.m.readSeq >= last
+	})
+	r.drain(50 * time.Millisecond)
 
 	return r
+}
+
+// countReads follows the control reads of each camera: how many were
+// published, and the number of the latest.
+func countReads(t *testing.T, a *app.App) func(key string) (int, uint64) {
+	t.Helper()
+
+	events, unsubscribe := a.Bus().Subscribe()
+	t.Cleanup(unsubscribe)
+
+	var mu sync.Mutex
+
+	count, latest := map[string]int{}, map[string]uint64{}
+	note := func(key string, seq uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		count[key]++
+		latest[key] = max(latest[key], seq)
+	}
+
+	go func() {
+		for ev := range events {
+			switch e := ev.(type) {
+			case app.ControlsSnapshot:
+				note(e.Key, e.Seq)
+			case app.SnapshotFailed:
+				if e.Part == app.SnapshotControls {
+					note(e.Key, e.Seq)
+				}
+			}
+		}
+	}()
+
+	return func(key string) (int, uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return count[key], latest[key]
+	}
 }
 
 // until runs queued UI work until cond holds.
