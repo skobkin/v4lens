@@ -278,10 +278,9 @@ func (m *MainWindow) dispatch(fn func()) {
 
 // onClose runs when the main window is closed. The application stays
 // resident in the tray: the window is hidden and its streaming lanes are
-// released, but the process keeps running.
+// released, but the process keeps running. Control writes carry on: the
+// panels are the same ones after reopening.
 func (m *MainWindow) onClose() {
-	m.stopCoalescer()
-
 	// Stop every preview pipeline synchronously before anything else
 	// touches the device.
 	if m.preview != nil {
@@ -318,6 +317,7 @@ func (m *MainWindow) quit() {
 	}
 
 	m.onClose()
+	m.stopCoalescer()
 
 	m.stopUpdateWork()
 	m.shutdownSelfUpdate()

@@ -153,3 +153,20 @@ func TestLateResultOfAnOldCoalescerIsIgnored(t *testing.T) {
 		t.Fatalf("slider = %v, a result of the previous context was applied", got)
 	}
 }
+
+func TestControlsKeepWorkingAfterHideAndReopen(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+
+	drag(r.slider(idBright), 60)
+	r.settle()
+
+	r.m.onClose()
+	r.m.showMainWindow()
+
+	drag(r.slider(idBright), 80)
+	r.settle()
+
+	if got := r.cams[0].value(idBright); got != 80 {
+		t.Fatalf("device = %d after reopening, want 80", got)
+	}
+}
