@@ -1,0 +1,28 @@
+package ui
+
+import (
+	"testing"
+
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/profile"
+)
+
+func TestDirtyCheckWithoutFormatSnapshot(t *testing.T) {
+	f := newUIFixture(t)
+
+	if err := f.store.Save(fixtureKey, &profile.Profile{
+		Name: "NoCapture",
+		Controls: []profile.ControlSetting{
+			{ID: 0x00980900, Value: domain.NewIntValue(0x00980900, domain.TypeInteger, 5)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := controlSnapshot()
+	f.window.selected, f.window.profileName, f.window.snap = fixtureKey, "NoCapture", &snap
+
+	if got := f.window.profileDiffs(); got != 0 {
+		t.Fatalf("profileDiffs = %d, want 0", got)
+	}
+}

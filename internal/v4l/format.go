@@ -90,7 +90,7 @@ func FrameIntervals(fd uintptr, cc domain.FOURCC, w, h uint32) ([]domain.Interva
 // G_INPUT + G_FMT + G_PARM. Interval is nil when the device does not
 // support timeperframe; 0/0 is never reported.
 func ActiveCaptureConfig(fd uintptr) (domain.CaptureConfig, domain.BufferType, error) {
-	input, err := GetInput(fd)
+	input, err := activeInput(fd)
 	if err != nil {
 		return domain.CaptureConfig{}, domain.BufferTypeUnknown, wrapBusy(fmt.Errorf("G_INPUT: %w", err))
 	}
@@ -184,13 +184,13 @@ func ApplyCaptureTransaction(fd uintptr, cfg domain.CaptureConfig, timePerFrame 
 	}
 
 	// Read back the whole effective config.
-	input, err = GetInput(fd)
+	input, err = activeInput(fd)
 	if err != nil {
 		return domain.CaptureConfig{}, wrapBusy(fmt.Errorf("G_INPUT read-back: %w", err))
 	}
 
 	parm, err := GetParm(fd)
-	if err != nil {
+	if err != nil && !notSupported(err) {
 		return domain.CaptureConfig{}, wrapBusy(fmt.Errorf("G_PARM read-back: %w", err))
 	}
 

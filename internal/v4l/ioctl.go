@@ -426,11 +426,16 @@ const (
 	fmtDescFlagEmulated   = 0x0002
 )
 
-// ioctl performs one raw V4L2 ioctl and converts the errno to an error.
-func ioctl(fd uintptr, req uint32, arg unsafe.Pointer) error {
+// rawIoctl is the system call itself, replaceable by tests.
+var rawIoctl = func(fd uintptr, req uint32, arg unsafe.Pointer) unix.Errno {
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, uintptr(req), uintptr(arg)) //nolint:gosec // low-level V4L2 ioctl; arguments are kernel uapi structs owned here
 
-	if errno != 0 {
+	return errno
+}
+
+// ioctl performs one raw V4L2 ioctl and converts the errno to an error.
+func ioctl(fd uintptr, req uint32, arg unsafe.Pointer) error {
+	if errno := rawIoctl(fd, req, arg); errno != 0 {
 		return fmt.Errorf("ioctl 0x%08x: %w", req, errno)
 	}
 

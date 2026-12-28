@@ -613,17 +613,23 @@ func (a *App) SaveProfile(key, name string) error {
 	ctx := context.Background()
 
 	var (
-		active   domain.CaptureConfig
+		// The interval rides along only when the device actually reports
+		// one (no timeperframe capability -> it is nil).
+		capture  *domain.CaptureConfig
 		settings []profile.ControlSetting
 	)
 
 	err := e.sess.Do(ctx, func(h device.Handle) error {
 		cfg, err := h.ActiveCaptureConfig(ctx)
-		if err != nil {
-			return err
-		}
 
-		active = cfg
+		switch {
+		case err == nil:
+			capture = &cfg
+		case deviceGone(err):
+			return err
+		default:
+			a.log.Warn("capture format unreadable, saving controls only", "device", key, "err", err)
+		}
 
 		descs, err := h.EnumerateControls(ctx)
 		if err != nil {
@@ -657,14 +663,10 @@ func (a *App) SaveProfile(key, name string) error {
 		return fmt.Errorf("read effective state: %w", err)
 	}
 
-	// The interval rides along only when the device actually reports one
-	// (no timeperframe capability -> ActiveCaptureConfig returns nil).
-	capture := active
-
 	p := &profile.Profile{
 		Name:     name,
 		Match:    matchOf(e.identity),
-		Capture:  &capture,
+		Capture:  capture,
 		Controls: settings,
 	}
 

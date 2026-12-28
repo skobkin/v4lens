@@ -1,0 +1,95 @@
+package v4l
+
+import (
+	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+)
+
+// fakeKernel replaces the system call: handled requests succeed, anything
+// else is answered with errno.
+func fakeKernel(t *testing.T, errno unix.Errno, handled map[uint32]func(unsafe.Pointer)) {
+	t.Helper()
+
+	orig := rawIoctl
+	t.Cleanup(func() { rawIoctl = orig })
+
+	rawIoctl = func(_ uintptr, req uint32, arg unsafe.Pointer) unix.Errno {
+		h, ok := handled[req]
+		if !ok {
+			return errno
+		}
+
+		h(arg)
+
+		return 0
+	}
+}
+
+func TestMissingListsAreEmpty(t *testing.T) {
+	for _, errno := range []unix.Errno{unix.ENOTTY, unix.EINVAL} {
+		fakeKernel(t, errno, nil)
+
+		if c, err := EnumerateControls(0); err != nil || len(c) != 0 {
+			t.Errorf("%v controls: %v %v", errno, c, err)
+		}
+
+		if f, err := FormatDescs(0); err != nil || len(f) != 0 {
+			t.Errorf("%v formats: %v %v", errno, f, err)
+		}
+
+		if s, err := EnumFrameSizes(0, "UYVY"); err != nil || len(s) != 0 {
+			t.Errorf("%v sizes: %v %v", errno, s, err)
+		}
+
+		if in, err := EnumInputs(0); err != nil || len(in) != 0 {
+			t.Errorf("%v inputs: %v %v", errno, in, err)
+		}
+	}
+}
+
+func TestOtherEnumerationErrorsAreReported(t *testing.T) {
+	fakeKernel(t, unix.EIO, nil)
+
+	if _, err := EnumerateControls(0); err == nil {
+		t.Error("controls: EIO swallowed")
+	}
+
+	if _, err := FormatDescs(0); err == nil {
+		t.Error("formats: EIO swallowed")
+	}
+
+	if _, err := EnumInputs(0); err == nil {
+		t.Error("inputs: EIO swallowed")
+	}
+
+	if _, _, err := ActiveCaptureConfig(0); err == nil {
+		t.Error("active config: EIO swallowed")
+	}
+}
+
+func TestCaptureConfigWithoutInputOrParm(t *testing.T) {
+	format := func(arg unsafe.Pointer) {
+		f := (*v4l2Format)(arg)
+		f.Pix.Width, f.Pix.Height, f.Pix.PixelFormat = 640, 480, FourCC("UYVY")
+	}
+	fakeKernel(t, unix.ENOTTY, map[uint32]func(unsafe.Pointer){
+		ReqsOf().GFmt: format,
+		ReqsOf().SFmt: format,
+	})
+
+	want := domain.CaptureConfig{FourCC: "UYVY", Width: 640, Height: 480}
+
+	got, _, err := ActiveCaptureConfig(0)
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("active config = %+v, %v", got, err)
+	}
+
+	got, err = ApplyCaptureTransaction(0, want, false)
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("applied config = %+v, %v", got, err)
+	}
+}

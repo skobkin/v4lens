@@ -936,7 +936,7 @@ func (m *MainWindow) updateFooter() {
 // profileDiffs counts the profile-managed differences between the selected
 // profile and the effective device state; -1 when not computable yet.
 func (m *MainWindow) profileDiffs() int {
-	if m.profileName == "" || m.snap == nil || m.fmtSnap == nil {
+	if m.profileName == "" || m.snap == nil {
 		return -1
 	}
 
@@ -945,9 +945,15 @@ func (m *MainWindow) profileDiffs() int {
 		return -1
 	}
 
-	snapshot := profile.DeviceSnapshot{
-		Capture:  m.fmtSnap.Active,
-		Controls: m.snap.Values,
+	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values}
+
+	// A profile without a capture section needs no format snapshot.
+	if p.Capture != nil {
+		if m.fmtSnap == nil {
+			return -1
+		}
+
+		snapshot.Capture = m.fmtSnap.Active
 	}
 
 	return len(profile.Dirty(p, snapshot))

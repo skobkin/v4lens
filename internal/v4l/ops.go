@@ -33,7 +33,7 @@ func enumerateAllControls(fd uintptr) ([]v4l2QueryExtCtrl, error) {
 	for {
 		q, err := queryExtCtrl(fd, req)
 		if err != nil {
-			if len(result) > 0 {
+			if len(result) > 0 || notSupported(err) {
 				break
 			}
 
@@ -284,7 +284,7 @@ func EnumFormats(fd uintptr) ([]FmtDesc, error) {
 		d.Type = bufTypeVideoCapture
 
 		if err := ioctl(fd, ReqsOf().EnumFmt, unsafe.Pointer(&d)); err != nil { //nolint:gosec // pointer to local uapi struct
-			if len(out) > 0 {
+			if len(out) > 0 || notSupported(err) {
 				break
 			}
 
@@ -323,7 +323,7 @@ func EnumFrameSizes(fd uintptr, fourcc string) ([]FrameSize, error) {
 		e.PixelFormat = cc
 
 		if err := ioctl(fd, ReqsOf().EnumFrameSizes, unsafe.Pointer(&e)); err != nil { //nolint:gosec // pointer to local uapi struct
-			if len(out) > 0 {
+			if len(out) > 0 || notSupported(err) {
 				break
 			}
 
@@ -420,7 +420,7 @@ func EnumInputs(fd uintptr) ([]Input, error) {
 		i.Index = idx
 
 		if err := ioctl(fd, ReqsOf().EnumInput, unsafe.Pointer(&i)); err != nil { //nolint:gosec // pointer to local uapi struct
-			if len(out) > 0 {
+			if len(out) > 0 || notSupported(err) {
 				break
 			}
 
@@ -457,6 +457,24 @@ func cString(b []byte) string {
 	}
 
 	return string(b)
+}
+
+// notSupported reports the answers meaning a device lacks a feature: the
+// ioctl is not implemented (ENOTTY) or there is nothing at that index
+// (EINVAL).
+func notSupported(err error) bool {
+	return errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EINVAL)
+}
+
+// activeInput is GetInput for readers: a device without input selection has
+// exactly one input, number 0.
+func activeInput(fd uintptr) (uint32, error) {
+	idx, err := GetInput(fd)
+	if notSupported(err) {
+		return 0, nil
+	}
+
+	return idx, err
 }
 
 // IsBusy reports whether err is the EBUSY the kernel returns for capture
