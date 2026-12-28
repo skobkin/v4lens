@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -216,8 +217,14 @@ func (a *App) DeleteProfile(key, name string) error {
 	// Asked before deleting: afterwards neither name leads to a file.
 	wasDefault := a.isDefault(key, name)
 
+	wasCurrent := a.isCurrent(key, name)
+
 	if err := a.opts.Profiles.Delete(key, name); err != nil {
 		return err
+	}
+
+	if wasCurrent {
+		a.SetCurrentProfile(key, "")
 	}
 
 	if !wasDefault {
@@ -232,8 +239,14 @@ func (a *App) DeleteProfile(key, name string) error {
 func (a *App) RenameProfile(key, oldName, newName string) error {
 	wasDefault := a.isDefault(key, oldName)
 
+	wasCurrent := a.isCurrent(key, oldName)
+
 	if err := a.opts.Profiles.Rename(key, oldName, newName); err != nil {
 		return err
+	}
+
+	if wasCurrent {
+		a.SetCurrentProfile(key, newName)
 	}
 
 	if !wasDefault {
@@ -249,6 +262,31 @@ func (a *App) isDefault(key, name string) bool {
 	def := a.DefaultProfile(key)
 
 	return def != "" && a.opts.Profiles.SameProfile(key, def, name)
+}
+
+// isCurrent reports whether the current profile leads to the same file as
+// name.
+func (a *App) isCurrent(key, name string) bool {
+	current := a.CurrentProfile(key)
+
+	return current != "" && a.opts.Profiles.SameProfile(key, current, name)
+}
+
+// ListedName returns the name under which Profiles lists the file name leads
+// to, and name itself when there is none.
+func (a *App) ListedName(key, name string) string {
+	names, err := a.opts.Profiles.List(key)
+	if err != nil || slices.Contains(names, name) {
+		return name
+	}
+
+	for _, listed := range names {
+		if a.opts.Profiles.SameProfile(key, listed, name) {
+			return listed
+		}
+	}
+
+	return name
 }
 
 // ProfileExists reports whether the device has a profile of this name.

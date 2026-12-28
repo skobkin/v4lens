@@ -113,9 +113,12 @@ type App struct {
 	unclassified     []InaccessibleCamera
 	lastInaccessible []InaccessibleCamera
 	notify           map[string]time.Time
-	stopCh           chan struct{}
-	stopOne          sync.Once
-	wg               sync.WaitGroup
+	// current is the profile last applied or chosen, per device. It lives
+	// here so that a window created later still learns of it.
+	current map[string]string
+	stopCh  chan struct{}
+	stopOne sync.Once
+	wg      sync.WaitGroup
 }
 
 type devEntry struct {
@@ -175,6 +178,7 @@ func New(opts Options) (*App, error) {
 		openFailed:     map[string]InaccessibleCamera{},
 		refreshLocks:   map[string]*sync.Mutex{},
 		notify:         map[string]time.Time{},
+		current:        map[string]string{},
 		notifyCooldown: DefaultNotifyCooldown,
 		nudge:          make(chan struct{}, 1),
 		lastViews:      map[string]DeviceView{},
@@ -294,7 +298,7 @@ func (a *App) accessChanged() {
 	var cameras []InaccessibleCamera
 
 	for _, n := range a.scanner.Inaccessible() {
-		cameras = append(cameras, InaccessibleCamera{Name: n.Name, Node: n.Node, Reason: n.Err.Error()})
+		cameras = append(cameras, inaccessibleCamera(n.Name, n.Node, n.Err))
 	}
 
 	a.mu.Lock()
@@ -302,6 +306,16 @@ func (a *App) accessChanged() {
 	a.mu.Unlock()
 
 	a.publishDevices(false)
+}
+
+func inaccessibleCamera(name, node string, err error) InaccessibleCamera {
+	return InaccessibleCamera{
+		Name:       name,
+		Node:       node,
+		Reason:     err.Error(),
+		Permission: errors.Is(err, os.ErrPermission),
+		Busy:       errors.Is(err, domain.ErrBusy),
+	}
 }
 
 // Inaccessible returns the cameras found but not usable, ordered by node.
@@ -373,7 +387,7 @@ func (a *App) deviceAppeared(identity domain.DeviceIdentity) bool {
 	if err != nil {
 		a.mu.Lock()
 		_, repeated := a.openFailed[key]
-		a.openFailed[key] = InaccessibleCamera{Name: identity.DisplayName, Node: ep.Node, Reason: err.Error()}
+		a.openFailed[key] = inaccessibleCamera(identity.DisplayName, ep.Node, err)
 		a.mu.Unlock()
 
 		if !repeated {
@@ -634,6 +648,7 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 	res.Profile = name
 
 	a.noteCaptureOutcome(key, res.Capture)
+	a.noteApplied(res)
 
 	a.bus.Publish(ApplyFinished{Key: key, Result: res, Notify: a.issuesNotifiable(res)})
 	a.refreshSnapshots(key)
@@ -666,9 +681,10 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	}
 
 	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
-	res.Profile = name
+	res.Profile = a.ListedName(key, name)
 
 	a.noteCaptureOutcome(key, res.Capture)
+	a.noteApplied(res)
 
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
@@ -699,6 +715,30 @@ func (a *App) publishAutomatic(res profile.ApplyResult) {
 
 	a.bus.Publish(ApplyFinished{Key: res.Key, Result: res, Automatic: true, Notify: notify})
 	a.refreshSnapshots(res.Key)
+}
+
+// CurrentProfile returns the profile last applied to or chosen for the
+// device, "" when there is none.
+func (a *App) CurrentProfile(key string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.current[key]
+}
+
+// SetCurrentProfile records the profile chosen for the device ("" = none).
+func (a *App) SetCurrentProfile(key, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.current[key] = name
+}
+
+// noteApplied records an apply that reached the device.
+func (a *App) noteApplied(res profile.ApplyResult) {
+	if res.Status != profile.StatusTotalFailure {
+		a.SetCurrentProfile(res.Key, res.Profile)
+	}
 }
 
 // issuesNotifiable reports whether the user wants to hear about res.

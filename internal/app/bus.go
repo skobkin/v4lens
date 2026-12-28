@@ -31,6 +31,9 @@ type InaccessibleCamera struct {
 	Name   string
 	Node   string
 	Reason string
+	// Permission and Busy classify Reason, so the UI can say what to do.
+	Permission bool
+	Busy       bool
 }
 
 // ControlsSnapshot carries the full control tree plus current values for
