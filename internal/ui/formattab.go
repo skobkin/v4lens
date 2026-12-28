@@ -50,8 +50,8 @@ type FormatTab struct {
 	// key is the device vm describes; it can lag behind Lookup until that
 	// device's snapshot arrives.
 	key string
-	// epoch changes whenever the context does (device switch, Clear), which
-	// orphans apply results still on their way.
+	// epoch changes whenever the context does (device switch, Clear): an apply
+	// started before must not touch the values staged since.
 	epoch    int
 	applying map[string]bool
 
@@ -510,16 +510,24 @@ func (t *FormatTab) onApply() {
 				return
 			}
 
-			t.updateButtons()
+			if t.key != key || t.lookup() != key {
+				t.updateButtons()
 
-			if epoch != t.epoch || t.lookup() != key {
 				return
 			}
+
+			// The tab shows the device (again): drop "Applying…".
+			t.refresh()
 
 			if err != nil {
 				t.status.SetText("Apply failed: " + err.Error())
 				dialog.ShowError(err, t.win)
 
+				return
+			}
+
+			// The staged values of another context are not ours to judge.
+			if epoch != t.epoch {
 				return
 			}
 

@@ -547,3 +547,59 @@ func TestFormatTabRefreshNeverStages(t *testing.T) {
 		})
 	}
 }
+
+// Switching away and back must not strand "Applying…" or swallow the result.
+func TestFormatTabApplyResultAfterReturningToDevice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		cleared bool
+	}{
+		{"failure after A-B-A", errors.New("boom"), false},
+		{"success after A-B-A", nil, false},
+		{"failure after clear", errors.New("boom"), true},
+		{"success after clear", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tab := newStagingTab(t)
+			q := make(dispatchQueue, 4)
+			tab.Dispatch = q.dispatch
+
+			release := make(chan struct{})
+			tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+				<-release
+
+				return cfg, tc.err
+			}
+
+			active := tab.VM().Active
+
+			tab.formatSel.SetSelected("MJPG")
+			tab.applyBtn.OnTapped()
+
+			if tc.cleared {
+				tab.ClearWithMessage("Loading…")
+			} else {
+				tab.Lookup = func() string { return "b" }
+				tab.SetSnapshot(oneInput, twoFormats, active)
+				tab.Lookup = func() string { return "a" }
+			}
+
+			tab.SetSnapshot(oneInput, twoFormats, active)
+
+			if tab.status.Text != applyingText {
+				t.Fatalf("status while applying = %q", tab.status.Text)
+			}
+
+			close(release)
+			q.expect()
+
+			switch {
+			case tc.err != nil && tab.status.Text != "Apply failed: boom":
+				t.Fatalf("status = %q, want the failure", tab.status.Text)
+			case tc.err == nil && tab.status.Text != "No staged changes.":
+				t.Fatalf("status = %q, want a recomputed one", tab.status.Text)
+			}
+		})
+	}
+}
