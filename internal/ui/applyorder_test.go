@@ -148,3 +148,21 @@ func TestRenameDuringApplyKeepsTheSelection(t *testing.T) {
 		t.Fatalf("selector %q, current %q", got, r.a.CurrentProfile(key))
 	}
 }
+
+func TestDeleteDuringApplyDoesNotBringTheProfileBack(t *testing.T) {
+	r := threeProfiles(t)
+	key := r.m.selected
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.actions.remove()
+	tapButton(t, r.m, "Yes")
+	r.until("deleted", r.listed("P2", "P3"))
+	release()
+	r.drain(400 * time.Millisecond)
+
+	if got := r.m.profileSel.Selected; got != "" || r.a.CurrentProfile(key) != "" {
+		t.Fatalf("selector %q, current %q", got, r.a.CurrentProfile(key))
+	}
+}
