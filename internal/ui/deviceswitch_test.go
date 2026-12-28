@@ -2,6 +2,9 @@ package ui
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/preview"
 )
 
 // panelText collects the labels shown by one tab.
@@ -93,4 +97,86 @@ func TestFailedSnapshotIsShown(t *testing.T) {
 
 	r.m.deviceSel.SetSelected(r.m.deviceSel.Selected)
 	r.until("the retry loads", func() bool { return r.renderer(idBright) != nil })
+}
+
+// replug brings an unplugged camera back.
+func (r *controlRig) replug(i int) {
+	r.t.Helper()
+
+	node := filepath.Join(r.sys, fmt.Sprintf("video%d", i))
+	dev := filepath.Join(filepath.Dir(r.sys), "devices", fmt.Sprintf("cam%d", i))
+
+	if err := os.Mkdir(node, 0o750); err != nil {
+		r.t.Fatal(err)
+	}
+
+	if err := os.Symlink(dev, filepath.Join(node, "device")); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestUnplugDuringAWriteDisablesEverything(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	r.m.SetPreviewManager(preview.NewManager(nil, nil))
+	release := r.cams[0].hold(t)
+	slider := r.slider(idBright)
+
+	drag(slider, 60)
+	r.until("the write starts", func() bool { return r.cams[0].writes(idBright) == 1 })
+	drag(slider, 70)
+	r.unplug(0)
+	r.until("the controls are disabled", slider.Disabled)
+
+	if r.slider(idBright) != slider {
+		t.Fatal("the controls must stay visible")
+	}
+
+	for name, w := range map[string]fyne.Disableable{
+		"save": r.m.saveBtn, "preview": r.m.previewBtn, "profile": r.m.profileSel,
+		"apply": r.m.format.applyBtn, "format": r.m.format.formatSel,
+	} {
+		if !w.Disabled() {
+			t.Fatalf("%s is enabled without a device", name)
+		}
+	}
+
+	release()
+	r.drain(100 * time.Millisecond)
+
+	if footerHas(r, "in flight") || r.cams[0].writes(idBright) != 1 {
+		t.Fatalf("footer = %q, writes = %d", r.m.footerMsg.Text, r.cams[0].writes(idBright))
+	}
+
+	r.replug(0)
+	r.until("the controls work again", func() bool {
+		return !r.slider(idBright).Disabled() && !r.m.saveBtn.Disabled() &&
+			!r.m.previewBtn.Disabled() && !r.m.format.formatSel.Disabled()
+	})
+
+	drag(r.slider(idBright), 80)
+	r.settle()
+
+	if got := r.cams[0].value(idBright); got != 80 {
+		t.Fatalf("device = %d after reconnecting", got)
+	}
+}
+
+func TestSelectingADisconnectedDevice(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	b := r.keyOf(1)
+
+	r.unplug(1)
+	r.until("B is gone", func() bool { return !r.m.isConnected(b) })
+	r.m.selectDevice(b)
+
+	if got := panelText(r.m.imageP); got != "Disconnected" || r.m.format.empty.Text != "Disconnected" {
+		t.Fatalf("panel = %q, format = %q", got, r.m.format.empty.Text)
+	}
+
+	if !r.m.saveBtn.Disabled() {
+		t.Fatal("save is enabled for a disconnected device")
+	}
+
+	r.replug(1)
+	r.until("B loads", func() bool { return r.renderer(idBright) != nil && !r.slider(idBright).Disabled() })
 }

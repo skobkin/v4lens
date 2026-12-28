@@ -23,6 +23,10 @@ type ControlPanel struct {
 	hooks Hooks
 	// canvas holds the focus that removed rows must give up; may be nil.
 	canvas fyne.Canvas
+	// disconnected disables every row; the values stay readable.
+	disconnected bool
+	// descs are the shown controls, for replaying their state.
+	descs []domain.ControlDescriptor
 
 	box       *fyne.Container
 	scroller  *container.Scroll
@@ -73,7 +77,24 @@ func (p *ControlPanel) Update(
 		}
 
 		r.Update(v, unsettled(d.ID))
-		r.SetDisabled(disabledOf(d), disabledReasonOf(d))
+	}
+
+	p.descs = descs
+	p.applyState()
+}
+
+// SetConnected enables or disables the rows with the device's presence.
+func (p *ControlPanel) SetConnected(connected bool) {
+	p.disconnected = !connected
+	p.applyState()
+}
+
+func (p *ControlPanel) applyState() {
+	for _, d := range p.descs {
+		if r, ok := p.renderers[d.ID]; ok {
+			enabled, reason := viewmodel.ControlState(!p.disconnected, d)
+			r.SetDisabled(!enabled, reason)
+		}
 	}
 }
 
@@ -97,6 +118,7 @@ func (p *ControlPanel) clear() {
 	}
 
 	p.renderers = map[uint32]ControlRenderer{}
+	p.descs = nil
 	p.box.RemoveAll()
 }
 
@@ -130,13 +152,13 @@ func (p *ControlPanel) SetContent(descs []domain.ControlDescriptor, values map[u
 			r := newControlRenderer(d, v, p.hooks)
 			p.renderers[d.ID] = r
 			rows = append(rows, r.Object())
-
-			// Replay current dependency flags into the fresh renderer.
-			r.SetDisabled(disabledOf(d), disabledReasonOf(d))
 		}
 
 		p.box.Add(newCard(groupIcon(group.title), group.title, rows))
 	}
+
+	p.descs = descs
+	p.applyState()
 }
 
 // groupIcon picks a card header icon for a group title: curated groups
@@ -247,25 +269,4 @@ func groupOrderOf(group string) int {
 	}
 
 	return 1 << 30
-}
-
-// disabledOf derives renderer disablement from the live flags.
-func disabledOf(d domain.ControlDescriptor) bool {
-	return d.CurFlags.Has(domain.FlagInactive) || d.CurFlags.Has(domain.FlagGrabbed)
-}
-
-// disabledReasonOf explains why an editor is disabled (truthful states
-// only — no flag, no reason shown).
-func disabledReasonOf(d domain.ControlDescriptor) string {
-	switch {
-	case d.CurFlags.Has(domain.FlagGrabbed):
-
-		return "in use by another application"
-	case d.CurFlags.Has(domain.FlagInactive):
-
-		return "inactive — enable its prerequisite control first"
-	default:
-
-		return ""
-	}
 }

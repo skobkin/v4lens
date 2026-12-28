@@ -100,6 +100,8 @@ type MainWindow struct {
 	snap        *app.ControlsSnapshot
 	fmtSnap     *app.FormatSnapshot
 	coalescer   *viewmodel.Coalescer
+	// connected is the selected device's presence at the last update.
+	connected bool
 	// loadErr is why the selected device's snapshot could not be read.
 	loadErr error
 	lastMsg string
@@ -230,6 +232,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.saveBtn.OnTapped = func() { m.afterWrites(m.actions.save) }
 
 	m.win.SetCloseIntercept(m.onClose)
+	m.updateActions()
 
 	return m
 }
@@ -348,7 +351,7 @@ func (m *MainWindow) SetPreviewManager(mgr *preview.Manager) {
 	m.preview = mgr
 	m.previewBtn.SetText("Preview")
 	m.previewBtn.OnTapped = m.onPreview
-	m.previewBtn.Enable()
+	m.updateActions()
 }
 
 // onPreview opens (or focuses) the preview window for the selected device.
@@ -457,7 +460,7 @@ func (m *MainWindow) onDevicesChanged(ev app.DevicesChanged) {
 		m.deviceSel.SetSelected(m.labels[0])
 	}
 
-	m.showPending()
+	m.updateConnection()
 	m.deviceSel.Refresh()
 	m.updateStatusDot()
 	m.rebuildTray()
@@ -505,7 +508,8 @@ func (m *MainWindow) selectDevice(key string) {
 	m.loadErr = nil
 
 	// Nothing of the previous device may stay usable.
-	m.showPending()
+	m.connected = key != "" && m.isConnected(key)
+	m.updateConnection()
 
 	if key == "" {
 		m.profileSel.Options = nil
@@ -524,6 +528,38 @@ func (m *MainWindow) selectDevice(key string) {
 
 	// The device may have connected before we selected it: republish.
 	go m.app.Refresh(key)
+}
+
+// updateConnection brings the window in line with the presence of the
+// selected device.
+func (m *MainWindow) updateConnection() {
+	connected := m.selected != "" && m.isConnected(m.selected)
+
+	switch {
+	case m.connected && !connected:
+		// Nothing queued may hit the device when it returns.
+		m.resetCoalescer()
+	case !m.connected && connected:
+		m.loadErr = nil
+	}
+
+	m.connected = connected
+	m.showPending()
+
+	for _, p := range m.panels() {
+		p.SetConnected(connected)
+	}
+
+	// After showPending, which resets the Format tab's availability.
+	m.format.SetAvailable(connected || m.selected == "")
+	m.updateActions()
+}
+
+// updateActions enables what needs a present device.
+func (m *MainWindow) updateActions() {
+	setEnabled(m.saveBtn, m.connected)
+	setEnabled(m.previewBtn, m.connected && m.preview != nil)
+	setEnabled(m.profileSel, m.connected)
 }
 
 // showPending explains, in every tab that has no snapshot yet, why.
@@ -705,11 +741,14 @@ func (m *MainWindow) showPreferences() {
 // showOverflow opens the profile/preference action menu right under the
 // ⋮ button. Tapping an item dismisses the popup automatically.
 func (m *MainWindow) showOverflow() {
+	apply := fyne.NewMenuItem("Apply selected profile now", func() {
+		m.resetCoalescer()
+		m.actions.applyNow(m.selected, m.profileName)
+	})
+	apply.Disabled = !m.connected
+
 	menu := fyne.NewMenu("",
-		fyne.NewMenuItem("Apply selected profile now", func() {
-			m.resetCoalescer()
-			m.actions.applyNow(m.selected, m.profileName)
-		}),
+		apply,
 		fyne.NewMenuItem("Save profile as…", m.actions.saveAs),
 		fyne.NewMenuItem("Rename profile…", m.actions.rename),
 		fyne.NewMenuItem("Set selected as default", m.actions.setDefault),
