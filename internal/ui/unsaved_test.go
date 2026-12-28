@@ -128,3 +128,21 @@ func TestSaveStoresAnEditThatReachedTheCamera(t *testing.T) {
 		t.Fatalf("footer %q, %d dialogs", r.m.footerMsg.Text, dialogs(r.m))
 	}
 }
+
+func TestSaveStoresNothingWhenTheCameraDoesNotAnswer(t *testing.T) {
+	r := pickedP1(t)
+	r.m.saveWait = 50 * time.Millisecond
+	release := r.slowDrag()
+	r.m.saveBtn.OnTapped()
+	r.until("the footer tells", func() bool { return footerHas(r, `Not saved "P1": the camera did not answer in time`) })
+	release()
+	r.settle()
+
+	if got := r.storedBrightness("P1"); got != 61 {
+		t.Fatalf("stored %d", got)
+	}
+
+	// The place given up does not hold back what follows.
+	r.m.saveBtn.OnTapped()
+	r.until("saved", func() bool { return r.storedBrightness("P1") == 90 })
+}

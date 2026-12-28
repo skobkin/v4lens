@@ -131,6 +131,8 @@ type MainWindow struct {
 	leaving          map[profileID]int
 	quitting, closed bool
 	quitWait         time.Duration
+	// saveWait bounds how long Save waits for the pending writes.
+	saveWait time.Duration
 }
 
 // NewMainWindow builds the window (not yet subscribed to events). dirs
@@ -145,6 +147,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.notify = fa.SendNotification
 	m.msgTTL = messageTTL
 	m.quitWait = quitWait
+	m.saveWait = saveWaitTimeout
 	m.leaving = map[profileID]int{}
 	m.windowHidden = true
 
@@ -1217,10 +1220,10 @@ func (m *MainWindow) pendingWrites() <-chan error {
 	}
 
 	flush := m.coalescer.Flusher()
-	done := make(chan error, 1)
+	done, wait := make(chan error, 1), m.saveWait
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), saveWaitTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 
 		done <- flush(ctx)
@@ -1229,5 +1232,5 @@ func (m *MainWindow) pendingWrites() <-chan error {
 	return done
 }
 
-// saveWaitTimeout bounds how long Save waits for pending writes.
+// saveWaitTimeout is the default of saveWait.
 const saveWaitTimeout = 5 * time.Second

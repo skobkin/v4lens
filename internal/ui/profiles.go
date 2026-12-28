@@ -86,7 +86,8 @@ func (p *profileActions) saveAs() {
 
 // write saves the effective state as name once the pending writes and the
 // applies before it are done; choose makes it the selected profile, unless
-// another is picked meanwhile. Nothing is saved if a pending write is dropped.
+// another is picked meanwhile. Nothing is saved unless the pending writes are
+// known to have finished.
 func (p *profileActions) write(key, name string, choose bool, pending <-chan error) {
 	m := p.m
 	picks := m.app.Picks(key)
@@ -95,19 +96,14 @@ func (p *profileActions) write(key, name string, choose bool, pending <-chan err
 
 	go func() {
 		if pending != nil {
-			err := <-pending
-			if errors.Is(err, viewmodel.ErrDropped) {
+			if err := <-pending; err != nil {
 				cancel()
 				m.dispatch(func() {
-					p.notSaved(key, name)
+					p.notSaved(key, name, err)
 					end()
 				})
 
 				return
-			}
-
-			if err != nil {
-				m.log.Warn("saving before the pending writes finished", "err", err)
 			}
 		}
 
@@ -120,9 +116,9 @@ func (p *profileActions) write(key, name string, choose bool, pending <-chan err
 	}()
 }
 
-// notSaved tells that the device never got the last change, so that storing
-// its state would have lost it.
-func (p *profileActions) notSaved(key, name string) {
+// notSaved tells why the device is not known to have the last change, so that
+// storing its state could have lost it.
+func (p *profileActions) notSaved(key, name string, err error) {
 	m := p.m
 
 	why := "an apply or a layout change discarded it"
@@ -134,8 +130,14 @@ func (p *profileActions) notSaved(key, name string) {
 		why = "the camera was disconnected"
 	}
 
-	message := "Not saved " + quoted(name) + ": the last change did not reach the camera, because " + why + "."
-	m.reportError(key, errors.New(message), true)
+	why = "the last change did not reach the camera, because " + why
+
+	// The write is still under way: it may yet arrive.
+	if !errors.Is(err, viewmodel.ErrDropped) {
+		why = "the camera did not answer in time"
+	}
+
+	m.reportError(key, errors.New("Not saved "+quoted(name)+": "+why+"."), true)
 }
 
 func (p *profileActions) written(key, name string, choose bool, unread []string, err error) {
