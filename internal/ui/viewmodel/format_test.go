@@ -302,3 +302,47 @@ func TestFormatVMReturningToActiveInputRevalidatesSize(t *testing.T) {
 		t.Fatalf("staged %dx%d, want a UYVY size", got.Width, got.Height)
 	}
 }
+
+func TestFormatVMFitInterval(t *testing.T) {
+	iv := func(num, den uint32) domain.FrameInterval { return domain.FrameInterval{Num: num, Den: den} }
+	discrete := func(ivs ...domain.FrameInterval) []domain.IntervalCap {
+		return []domain.IntervalCap{{Type: domain.IntervalDiscrete, Discrete: ivs}}
+	}
+	// 10 to 30 fps.
+	ranged := []domain.IntervalCap{{Type: domain.IntervalStepwise, Min: iv(1, 30), Max: iv(1, 10), Step: iv(1, 1000)}}
+
+	for _, tc := range []struct {
+		name         string
+		staged, want domain.FrameInterval
+		caps         []domain.IntervalCap
+	}{
+		{"supported stays", iv(1, 30), iv(1, 30), discrete(iv(1, 60), iv(1, 30))},
+		{"same rate, other rational", iv(1000, 30000), iv(1000, 30000), discrete(iv(1, 30))},
+		{"nearest", iv(1, 50), iv(1, 60), discrete(iv(1, 30), iv(1, 60))},
+		{"tie goes up", iv(1, 30), iv(1, 45), discrete(iv(1, 15), iv(1, 45))},
+		{"one entry per cap", iv(1, 60), iv(1, 30), []domain.IntervalCap{{Min: iv(1, 15)}, {Min: iv(1, 30)}}},
+		{"range keeps inner", iv(1, 25), iv(1, 25), ranged},
+		{"range clamps fast", iv(1, 60), iv(1, 30), ranged},
+		{"range clamps slow", iv(1, 5), iv(1, 10), ranged},
+		{"no caps", iv(1, 60), iv(1, 60), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs, formats, active := testCaps()
+			vm := NewFormatVM(inputs, formats, active, true, nil, nil)
+
+			if err := vm.SelectInterval(tc.staged); err != nil {
+				t.Fatal(err)
+			}
+
+			changed := vm.FitInterval(tc.caps)
+
+			if got := *vm.Staged().Interval; got != tc.want {
+				t.Fatalf("fitted %v, want %v", got, tc.want)
+			}
+
+			if changed != (tc.want != tc.staged) {
+				t.Fatalf("changed = %v", changed)
+			}
+		})
+	}
+}

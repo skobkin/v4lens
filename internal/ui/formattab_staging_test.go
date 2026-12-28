@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"errors"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -101,4 +104,108 @@ func TestFormatTabSizeFieldsOnlyForFreeSizes(t *testing.T) {
 	if !shows(tab, tab.sizeSel) || shows(tab, tab.wEntry) {
 		t.Fatal("switching back must restore the picker")
 	}
+}
+
+// rateRig is a tab whose interval queries are answered by the test.
+type rateRig struct {
+	tab     *FormatTab
+	q       dispatchQueue
+	applied chan domain.CaptureConfig
+
+	mu    sync.Mutex
+	rates map[uint32][]domain.IntervalCap // keyed by width; absent = failure
+}
+
+func discreteRates(dens ...uint32) []domain.IntervalCap {
+	var out []domain.FrameInterval
+
+	for _, d := range dens {
+		out = append(out, domain.FrameInterval{Num: 1, Den: d})
+	}
+
+	return []domain.IntervalCap{{Type: domain.IntervalDiscrete, Discrete: out}}
+}
+
+func newRateRig(t *testing.T, rates map[uint32][]domain.IntervalCap) *rateRig {
+	t.Helper()
+	newTestEnv(t)
+
+	r := &rateRig{
+		tab:     NewFormatTab(nil),
+		q:       make(dispatchQueue, 16),
+		applied: make(chan domain.CaptureConfig, 4),
+		rates:   rates,
+	}
+	r.tab.Dispatch = r.q.dispatch
+	r.tab.Lookup = func() string { return "a" }
+	r.tab.QueryIntervals = func(_ string, _ domain.FOURCC, w, _ uint32) ([]domain.IntervalCap, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		caps, ok := r.rates[w]
+		if !ok {
+			return nil, errors.New("no rates")
+		}
+
+		return caps, nil
+	}
+	r.tab.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		r.applied <- cfg
+
+		return cfg, nil
+	}
+
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+
+	return r
+}
+
+func TestFormatTabApplyWaitsForRates(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60), 640: discreteRates(30)})
+	r.q.expect()
+
+	r.tab.sizeSel.SetSelected("640×480")
+
+	if !r.tab.applyBtn.Disabled() {
+		t.Fatal("Apply must be disabled while rates load")
+	}
+
+	r.q.expect()
+
+	if r.tab.applyBtn.Disabled() {
+		t.Fatal("Apply must be enabled once rates loaded")
+	}
+
+	// 60 fps does not exist at this size.
+	if got := r.tab.VM().Staged().Interval; got == nil || got.Den != 30 {
+		t.Fatalf("staged interval = %v, want 1/30", got)
+	}
+
+	if !strings.HasPrefix(r.tab.fpsSel.Selected, "30 fps") {
+		t.Fatalf("picker = %q", r.tab.fpsSel.Selected)
+	}
+}
+
+func TestFormatTabApplyWithoutRatesWhenQueryFails(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60)})
+	r.q.expect()
+
+	r.tab.sizeSel.SetSelected("640×480")
+	r.q.expect()
+
+	if r.tab.applyBtn.Disabled() {
+		t.Fatal("a failed rate query must not block Apply")
+	}
+
+	if !strings.Contains(r.tab.status.Text, "driver will choose") {
+		t.Fatalf("status = %q", r.tab.status.Text)
+	}
+
+	r.tab.applyBtn.OnTapped()
+
+	if got := <-r.applied; got.Interval != nil {
+		t.Fatalf("applied interval = %v, want none", got.Interval)
+	}
+
+	r.q.expect()
 }

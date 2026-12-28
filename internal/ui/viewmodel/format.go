@@ -273,11 +273,93 @@ func FPSLabel(iv domain.FrameInterval) string {
 		return "?"
 	}
 
-	fps := float64(iv.Den) / float64(iv.Num)
+	rate := fps(iv)
 
-	if fps == math.Trunc(fps) {
-		return fmt.Sprintf("%.0f fps", fps)
+	if rate == math.Trunc(rate) {
+		return fmt.Sprintf("%.0f fps", rate)
 	}
 
-	return fmt.Sprintf("%.2f fps", fps)
+	return fmt.Sprintf("%.2f fps", rate)
+}
+
+// SameRate reports whether two valid intervals describe the same frame rate.
+func SameRate(a, b domain.FrameInterval) bool {
+	return uint64(a.Num)*uint64(b.Den) == uint64(b.Num)*uint64(a.Den)
+}
+
+// FitInterval moves an unsupported staged frame rate to the nearest one caps
+// offer: ranges clamp, ties go to the higher rate. It reports whether the
+// staged interval changed.
+func (vm *FormatVM) FitInterval(caps []domain.IntervalCap) bool {
+	if vm.staged.Interval == nil {
+		return false
+	}
+
+	want := *vm.staged.Interval
+
+	var best *domain.FrameInterval
+
+	bestDiff := math.Inf(1)
+
+	for _, iv := range candidateIntervals(caps, want) {
+		if SameRate(iv, want) {
+			return false
+		}
+
+		diff := math.Abs(fps(iv) - fps(want))
+		if diff < bestDiff || (diff == bestDiff && fps(iv) > fps(*best)) {
+			best, bestDiff = &iv, diff
+		}
+	}
+
+	if best == nil {
+		return false
+	}
+
+	vm.staged.Interval = best
+
+	return true
+}
+
+// candidateIntervals lists, per capability, the supported interval closest to
+// want: every discrete entry, and want itself or a bound for a range.
+func candidateIntervals(caps []domain.IntervalCap, want domain.FrameInterval) []domain.FrameInterval {
+	var out []domain.FrameInterval
+
+	add := func(iv domain.FrameInterval) {
+		if iv.Valid() {
+			out = append(out, iv)
+		}
+	}
+
+	for _, c := range caps {
+		switch {
+		case c.Type != domain.IntervalDiscrete:
+			slow, fast := c.Max, c.Min
+			if fps(slow) > fps(fast) {
+				slow, fast = fast, slow
+			}
+
+			switch {
+			case fps(want) < fps(slow):
+				add(slow)
+			case fps(want) > fps(fast):
+				add(fast)
+			default:
+				add(want)
+			}
+		case len(c.Discrete) > 0:
+			for _, iv := range c.Discrete {
+				add(iv)
+			}
+		default:
+			add(c.Min)
+		}
+	}
+
+	return out
+}
+
+func fps(iv domain.FrameInterval) float64 {
+	return float64(iv.Den) / float64(iv.Num)
 }

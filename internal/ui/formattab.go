@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -43,6 +44,10 @@ type FormatTab struct {
 
 	echo bool
 	gen  int
+
+	// State of the latest frame-rate query.
+	ratesLoading bool
+	ratesErr     error
 
 	inputSel  *widget.Select
 	formatSel *widget.Select
@@ -396,6 +401,11 @@ func (t *FormatTab) onApply() {
 
 	staged := t.vm.Staged()
 
+	// Without known rates any interval would be a guess.
+	if t.ratesErr != nil {
+		staged.Interval = nil
+	}
+
 	t.applyBtn.Disable()
 	t.status.SetText("Applying…")
 
@@ -435,12 +445,13 @@ func (t *FormatTab) onRevert() {
 // loadIntervals queries interval capabilities lazily for the staged
 // FOURCC+W+H. Only the newest query's result populates the picker.
 func (t *FormatTab) loadIntervals() {
+	t.gen++
+	gen := t.gen
+	t.ratesLoading, t.ratesErr = false, nil
+
 	if t.vm == nil || !t.vm.TimePerFrame {
 		return
 	}
-
-	t.gen++
-	gen := t.gen
 
 	t.fpsSel.Options = nil
 	t.fpsSel.PlaceHolder = "loading…"
@@ -453,6 +464,15 @@ func (t *FormatTab) loadIntervals() {
 
 	staged := t.vm.Staged()
 
+	// Capabilities are only known for the active input.
+	if t.vm.Uncertain {
+		t.fpsSel.PlaceHolder = "after Apply"
+		t.fpsSel.Selected = ""
+		t.fpsSel.Refresh()
+
+		return
+	}
+
 	if key == "" || t.QueryIntervals == nil {
 		t.fpsSel.PlaceHolder = "unavailable"
 
@@ -460,6 +480,7 @@ func (t *FormatTab) loadIntervals() {
 	}
 
 	cc, w, h := staged.FourCC, staged.Width, staged.Height
+	t.ratesLoading = true
 
 	go func() {
 		caps, err := t.QueryIntervals(key, cc, w, h)
@@ -470,13 +491,7 @@ func (t *FormatTab) loadIntervals() {
 			}
 
 			t.fpsSel.PlaceHolder = "frame rate"
-
-			if err != nil {
-				t.fpsSel.Refresh()
-				t.status.SetText("interval capabilities: " + err.Error())
-
-				return
-			}
+			t.ratesLoading = false
 
 			opts := make([]string, 0, len(caps))
 
@@ -487,7 +502,23 @@ func (t *FormatTab) loadIntervals() {
 			t.fpsSel.Options = opts
 			t.fpsSel.Refresh()
 
+			if err == nil && len(opts) == 0 {
+				err = errors.New("none reported")
+			}
+
+			t.ratesErr = err
+
+			// A clean tab shows what the device does, listed or not.
+			fitted := err == nil && t.vm.Dirty() && t.vm.FitInterval(caps)
+
 			t.syncFPSSelection()
+
+			// Leave an apply's outcome on screen unless there is news.
+			if err != nil || fitted {
+				t.refresh()
+			} else {
+				t.updateButtons()
+			}
 		})
 	}()
 }
@@ -501,30 +532,45 @@ func (t *FormatTab) refresh() {
 	staged := t.vm.Staged()
 	stagedDesc := captureDesc(staged)
 
+	var text string
+
+	t.status.TextStyle = fyne.TextStyle{}
+
 	switch {
 	case t.vm.Uncertain:
 		t.status.TextStyle = fyne.TextStyle{Italic: true}
-		t.status.SetText("Staged input differs from the active one — format/size/rate are unvalidated until Apply. " + stagedDesc)
+		text = "Staged input differs from the active one — format/size/rate are unvalidated until Apply. " + stagedDesc
 	case t.vm.Dirty():
-		t.status.TextStyle = fyne.TextStyle{}
-		t.status.SetText(stagedDesc + " — unapplied")
+		text = stagedDesc + " — unapplied"
 	default:
-		t.status.TextStyle = fyne.TextStyle{}
-		t.status.SetText("No staged changes.")
+		text = "No staged changes."
 	}
 
+	if t.ratesErr != nil {
+		text += " Frame rates unavailable (" + t.ratesErr.Error() + "); the driver will choose."
+	}
+
+	t.status.SetText(text)
 	t.current.SetText("Current: " + captureDesc(t.vm.Active))
-
-	if t.vm.Dirty() {
-		t.applyBtn.Enable()
-		t.revertBtn.Enable()
-	} else {
-		t.applyBtn.Disable()
-		t.revertBtn.Disable()
-	}
+	t.updateButtons()
 
 	if t.OnDirty != nil {
 		t.OnDirty()
+	}
+}
+
+// updateButtons enables Apply and Revert for staged changes. Apply also waits
+// for the rate query, which may still move the staged rate.
+func (t *FormatTab) updateButtons() {
+	setEnabled(t.applyBtn, t.vm.Dirty() && !t.ratesLoading)
+	setEnabled(t.revertBtn, t.vm.Dirty())
+}
+
+func setEnabled(w fyne.Disableable, on bool) {
+	if on {
+		w.Enable()
+	} else {
+		w.Disable()
 	}
 }
 
@@ -566,7 +612,7 @@ func intervalForLabel(label string) (domain.FrameInterval, bool) {
 // fpsOptionFor finds the picker label whose exact rational equals iv.
 func fpsOptionFor(opts []string, iv domain.FrameInterval) (string, bool) {
 	for _, opt := range opts {
-		if m, ok := intervalForLabel(opt); ok && m == iv {
+		if m, ok := intervalForLabel(opt); ok && viewmodel.SameRate(m, iv) {
 			return opt, true
 		}
 	}
