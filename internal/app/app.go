@@ -682,8 +682,7 @@ func (a *App) applyInTurn(t applyTicket, key, name string) (profile.ApplyResult,
 // both startup (apply-on-start) and reconnects. The outcome is published as
 // ApplyFinished, marked automatic.
 func (a *App) applyDefaultProfile(key, cause string) {
-	name, ok := a.Prefs().Defaults[key]
-	if !ok || name == "" {
+	if a.Prefs().Defaults[key] == "" {
 		a.log.Info("no default profile, skipping", "device", key, "cause", cause)
 
 		return
@@ -698,6 +697,16 @@ func (a *App) applyDefaultProfile(key, cause string) {
 
 	sess, err := a.sessionFor(key)
 	if err != nil {
+		return
+	}
+
+	// Read in turn: a rename or delete ahead in the line changes it.
+	name := a.Prefs().Defaults[key]
+	if name == "" {
+		leave()
+		// Nothing to report, but the window waits to hear the apply is over.
+		a.refreshSnapshots(key)
+
 		return
 	}
 

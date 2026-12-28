@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"testing"
+	"time"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -128,5 +129,86 @@ func TestInaccessibleCameraSaysWhy(t *testing.T) {
 				t.Fatalf("inaccessible = %+v", got)
 			}
 		})
+	}
+}
+
+// behindHeldLine runs a default apply queued behind change, both held up by an
+// earlier place in the device's line.
+func behindHeldLine(t *testing.T, a *App, begin func() func() error) {
+	t.Helper()
+
+	_, release := a.BeginSave(testKey, "held")
+	change := begin()
+	changed, applied := make(chan error, 1), make(chan struct{})
+
+	go func() { changed <- change() }()
+
+	go func() {
+		defer close(applied)
+
+		a.applyDefaultProfile(testKey, "reconnect")
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !a.Applying(testKey) {
+		if time.Now().After(deadline) {
+			t.Fatal("the apply did not queue")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	release()
+
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+
+	<-applied
+}
+
+func TestDefaultApplyFollowsARenameAheadOfIt(t *testing.T) {
+	a, _, events := hookApp(t, nil)
+
+	if _, err := a.SaveProfile(testKey, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetDefaultProfile(testKey, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	drainExisting(events)
+	behindHeldLine(t, a, func() func() error { return a.BeginRename(testKey, "Desk", "Work") })
+
+	ev, ok := lastOf[ApplyFinished](drainExisting(events))
+	if !ok || ev.Result.Status == profile.StatusTotalFailure || ev.Result.Profile != "Work" {
+		t.Fatalf("apply = %+v", ev.Result)
+	}
+}
+
+// Nothing is applied after all, but the window must still hear that the wait
+// is over.
+func TestDefaultApplyAfterADeleteAheadOfItOnlyRefreshes(t *testing.T) {
+	a, _, events := hookApp(t, nil)
+
+	if _, err := a.SaveProfile(testKey, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetDefaultProfile(testKey, "Desk"); err != nil {
+		t.Fatal(err)
+	}
+
+	drainExisting(events)
+	behindHeldLine(t, a, func() func() error { return a.BeginDelete(testKey, "Desk") })
+
+	got := drainExisting(events)
+	if ev, ok := lastOf[ApplyFinished](got); ok {
+		t.Fatalf("apply = %+v", ev.Result)
+	}
+
+	if _, ok := lastOf[ControlsSnapshot](got); !ok || a.Applying(testKey) {
+		t.Fatalf("applying %t, events %v", a.Applying(testKey), got)
 	}
 }
