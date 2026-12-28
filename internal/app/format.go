@@ -228,6 +228,17 @@ func (a *App) RenameProfile(key, oldName, newName string) error {
 	return a.SetDefaultProfile(key, newName)
 }
 
+// ProfileExists reports whether the device has a profile of this name.
+func (a *App) ProfileExists(key, name string) bool {
+	return a.opts.Profiles.Exists(key, name)
+}
+
+// ValidateProfileName tells why name cannot be used for a new profile, for
+// immediate feedback; errors wrap profile.ErrInvalidName.
+func (a *App) ValidateProfileName(name string) error {
+	return profile.ValidateName(name)
+}
+
 // ProfileStore exposes the profile store for read-only UI queries that do
 // not warrant an App method (e.g. loading a profile for the dirty diff).
 func (a *App) ProfileStore() *profile.Store {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -241,11 +242,6 @@ func TestStoreMalformedAndInvalid(t *testing.T) {
 		t.Fatal("0/0 interval must be rejected")
 	}
 
-	// Unusable profile names never map to paths.
-	if _, err := s.Path("k", "///"); err == nil {
-		t.Fatal("empty slug must error")
-	}
-
 	if _, err := s.Path("k", ""); err == nil {
 		t.Fatal("empty name must error")
 	}
@@ -253,12 +249,12 @@ func TestStoreMalformedAndInvalid(t *testing.T) {
 
 func TestStoreNameSlug(t *testing.T) {
 	f, err := fileName("Video Calls")
-	if err != nil || f != "Video-Calls.yaml" {
+	if err != nil || !strings.HasPrefix(f, "Video-Calls-") {
 		t.Fatalf("simple slug: %q %v", f, err)
 	}
 
 	f, err = fileName("a/b:c*d?")
-	if err != nil || f != "a-b-c-d.yaml" {
+	if err != nil || !strings.HasPrefix(f, "a-b-c-d-") {
 		t.Fatalf("unsafe chars slug: %q %v", f, err)
 	}
 
@@ -269,12 +265,13 @@ func TestStoreNameSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(f) != 64+5 || f[:64] != long[:64] {
+	if len(f) != 64+5 || f[:55] != long[:55] {
 		t.Fatalf("long name not capped: len=%d", len(f))
 	}
 
-	if _, err := fileName("///"); err == nil {
-		t.Fatal("empty slug must error")
+	// A name with nothing to keep still gets a file.
+	if f, err := fileName("///"); err != nil || !strings.HasPrefix(f, "profile-") {
+		t.Fatalf("empty slug: %q %v", f, err)
 	}
 }
 

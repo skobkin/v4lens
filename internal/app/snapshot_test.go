@@ -274,3 +274,28 @@ func TestApplyResultCarriesRequestedName(t *testing.T) {
 		t.Fatalf("result profile = %q, want the requested name", res.Profile)
 	}
 }
+
+func TestRenameToTrailingDotKeepsProfileAndDefault(t *testing.T) {
+	a, _, _ := hookApp(t, nil)
+
+	if err := a.SaveProfile(testKey, "foo"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetDefaultProfile(testKey, "foo"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RenameProfile(testKey, "foo", "foo."); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := a.Profiles(testKey)
+	if err != nil || len(names) != 1 || names[0] != "foo." {
+		t.Fatalf("profiles = %q, %v", names, err)
+	}
+
+	if a.DefaultProfile(testKey) != "foo." || !a.ProfileExists(testKey, "foo.") {
+		t.Fatalf("default = %q", a.DefaultProfile(testKey))
+	}
+}
