@@ -114,6 +114,9 @@ type Pipeline struct {
 	// the previous capture/render loops); active says one is up.
 	gen    int
 	active bool
+	// opening is closed once the latest generation's open has resolved: the
+	// stream is installed, released again, or was never obtained.
+	opening chan struct{}
 
 	latest atomic.Pointer[pubFrame]
 
@@ -180,32 +183,14 @@ func (p *Pipeline) emit(ev Event) {
 
 // Start begins previewing cfg. Unsupported FOURCCs never open a stream;
 // the pipeline reports StateUnsupported honestly (controls keep working).
+// Pipelines are single-use: after Stop, restart goes through a fresh Pipeline
+// (the Manager owns that lifecycle).
 func (p *Pipeline) Start(ctx context.Context, cfg domain.CaptureConfig) error {
-	if !Supported(cfg.FourCC) {
-		p.mu.Lock()
-
-		if p.active {
-			p.mu.Unlock()
-
-			return errors.New("preview already running")
-		}
-
-		p.setStateLocked(StateUnsupported, "Preview unavailable for "+string(cfg.FourCC)+" (no decoder)")
-		detail := p.detail
-		p.mu.Unlock()
-
-		p.emit(Event{State: StateUnsupported, Detail: detail})
-
-		return nil
-	}
-
 	return p.startGeneration(ctx, cfg)
 }
 
 // startGeneration opens the stream and launches capture + render loops
-// for a new generation (initial start or post-suspend resume). Pipelines
-// are single-use: after Stop, restart goes through a fresh Pipeline (the
-// Manager owns that lifecycle).
+// for a new generation (initial start or post-suspend resume).
 func (p *Pipeline) startGeneration(ctx context.Context, cfg domain.CaptureConfig) error {
 	p.mu.Lock()
 
@@ -223,6 +208,16 @@ func (p *Pipeline) startGeneration(ctx context.Context, cfg domain.CaptureConfig
 	default:
 	}
 
+	if !Supported(cfg.FourCC) {
+		detail := "Preview unavailable for " + string(cfg.FourCC) + " (no decoder)"
+		p.setStateLocked(StateUnsupported, detail)
+		p.mu.Unlock()
+
+		p.emit(Event{State: StateUnsupported, Detail: detail})
+
+		return nil
+	}
+
 	p.gen++
 	gen := p.gen
 
@@ -231,13 +226,18 @@ func (p *Pipeline) startGeneration(ctx context.Context, cfg domain.CaptureConfig
 	stop := make(chan struct{})
 	p.genStop = stop
 
-	p.setStateLocked(StateStreaming, "")
-	p.mu.Unlock()
+	opened := make(chan struct{})
+	p.opening = opened
 
+	p.setStateLocked(StateStreaming, "")
+	// Under the lock, so a concurrent Stop cannot be waiting already.
 	p.wg.Add(1)
+	p.mu.Unlock()
 
 	go func() {
 		defer p.wg.Done()
+		defer close(opened)
+
 		p.run(ctx, gen, stop, cfg)
 	}()
 
@@ -260,11 +260,20 @@ func (p *Pipeline) run(ctx context.Context, gen int, stop chan struct{}, cfg dom
 		}
 
 		p.mu.Lock()
+
+		// A suspended or stopped generation must not report anything.
+		if gen != p.gen || !p.active {
+			p.mu.Unlock()
+
+			return
+		}
+
+		p.active = false
+		p.genStop = nil
 		p.setStateLocked(state, err.Error())
-		detail := p.detail
 		p.mu.Unlock()
 
-		p.emit(Event{State: state, Detail: detail})
+		p.emit(Event{State: state, Detail: err.Error()})
 
 		return
 	}
@@ -329,21 +338,13 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 
 			return
 		case err, ok := <-st.Err():
-			if ok && err != nil {
-				p.mu.Lock()
-				p.setStateLocked(StateError, err.Error())
-				p.mu.Unlock()
-
+			if ok && err != nil && p.failGeneration(gen, StateError, err.Error()) {
 				p.emit(Event{State: StateError, Detail: err.Error(), Img: p.currentImage(), Seq: seq})
 			}
 		case f, ok := <-st.Frames():
 			if !ok {
 				// Stream closed: device gone, suspended or stopped.
-				if !suspended() && !p.isStopped() {
-					p.mu.Lock()
-					p.setStateLocked(StateError, "stream ended unexpectedly")
-					p.mu.Unlock()
-
+				if p.failGeneration(gen, StateError, "stream ended unexpectedly") {
 					p.emit(Event{State: StateError, Detail: "stream ended", Seq: seq})
 				}
 
@@ -370,7 +371,7 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 				continue
 			}
 
-			img, derr := p.decodeFrame(f, &scratch, &seq)
+			img, derr := p.decodeFrame(gen, f, &scratch, &seq)
 			if derr != nil {
 				continue // state/detail already updated for the UI
 			}
@@ -392,16 +393,15 @@ func (p *Pipeline) captureLoop(gen int, stop chan struct{}, st device.Stream) {
 // frames. Memory stays bounded: one scratch image, one latest slot, and
 // the bounded drop-oldest event channel; snapshots are garbage-collected
 // as soon as the UI moves past them.
-func (p *Pipeline) decodeFrame(f domain.Frame, scratch *image.Image, seq *uint64) (image.Image, error) {
+func (p *Pipeline) decodeFrame(gen int, f domain.Frame, scratch *image.Image, seq *uint64) (image.Image, error) {
 	dec := For(f.Layout.FourCC)
 
 	if dec == nil {
-		p.mu.Lock()
-		p.setStateLocked(StateUnsupported, "Preview unavailable for "+string(f.Layout.FourCC)+" (no decoder)")
-		detail := p.detail
-		p.mu.Unlock()
+		detail := "Preview unavailable for " + string(f.Layout.FourCC) + " (no decoder)"
 
-		p.emit(Event{State: StateUnsupported, Detail: detail, Seq: *seq})
+		if p.failGeneration(gen, StateUnsupported, detail) {
+			p.emit(Event{State: StateUnsupported, Detail: detail, Seq: *seq})
+		}
 
 		return nil, fmt.Errorf("no decoder for %s", f.Layout.FourCC)
 	}
@@ -471,11 +471,20 @@ func copyPlane(dst []byte, dstStride int, src []byte, srcStride int, rows int) {
 	}
 }
 
-func (p *Pipeline) isStopped() bool {
+// failGeneration records a failure of a streaming generation. It reports
+// false when the generation was suspended or stopped meanwhile, or already
+// failed: the first failure is the informative one.
+func (p *Pipeline) failGeneration(gen int, state State, detail string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return p.state == StateStopped
+	if gen != p.gen || !p.active || p.state != StateStreaming {
+		return false
+	}
+
+	p.setStateLocked(state, detail)
+
+	return true
 }
 
 // renderLoop republishes the newest frame at the render ceiling (~30 fps).
@@ -498,10 +507,16 @@ func (p *Pipeline) renderLoop(gen int, stop chan struct{}) {
 		case <-ticker.C:
 			p.mu.Lock()
 			stale := gen != p.gen
+			failed := p.state != StateStreaming
 			p.mu.Unlock()
 
 			if stale {
 				return
+			}
+
+			// A last frame must not repaint a failed preview as live.
+			if failed {
+				continue
 			}
 
 			pf := p.latest.Load()
@@ -517,9 +532,11 @@ func (p *Pipeline) renderLoop(gen int, stop chan struct{}) {
 	}
 }
 
-// SuspendForReconfigure freezes preview for a format transaction: the
-// stream fd is released, the last displayed frame is retained (Frozen).
-// The returned resume func reopens the stream with the new configuration.
+// SuspendForReconfigure releases the stream for a format transaction,
+// waiting for one that is still opening. A live preview freezes on the last
+// displayed frame; a failed one (Unsupported, Busy, Error) keeps its state,
+// as it has nothing to claim as previewing. The returned resume func reopens
+// the stream with the new configuration.
 func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 	func(context.Context, domain.CaptureConfig) error, bool, error,
 ) {
@@ -527,9 +544,13 @@ func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 		return nil, false, nil
 	}
 
-	p.mu.Lock()
+	if err := p.lockOpened(ctx); err != nil {
+		return nil, false, err
+	}
 
-	if !p.active || p.stream == nil {
+	failed := p.state == StateUnsupported || p.state == StateBusy || p.state == StateError
+
+	if !failed && (!p.active || p.stream == nil) {
 		p.mu.Unlock()
 
 		return nil, false, nil
@@ -544,7 +565,9 @@ func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 	p.gen++
 	p.active = false
 
-	p.setStateLocked(StateFrozen, "Reconfiguring format…")
+	if !failed {
+		p.setStateLocked(StateFrozen, "Reconfiguring format…")
+	}
 
 	p.mu.Unlock()
 
@@ -554,15 +577,36 @@ func (p *Pipeline) SuspendForReconfigure(ctx context.Context, key string) (
 
 	// Release the stream fd: the whole capture transaction then runs on
 	// the configuration fd (or the reopened stream fd on resume).
-	_ = st.Stop()
-
-	p.emit(Event{State: StateFrozen, Detail: "Reconfiguring format…", Img: p.currentImage()})
-
-	resume := func(ctx context.Context, newCfg domain.CaptureConfig) error {
-		return p.startGeneration(ctx, newCfg)
+	if st != nil {
+		_ = st.Stop()
 	}
 
-	return resume, true, nil
+	if !failed {
+		p.emit(Event{State: StateFrozen, Detail: "Reconfiguring format…", Img: p.currentImage()})
+	}
+
+	return p.startGeneration, true, nil
+}
+
+// lockOpened takes p.mu once no open is in flight. It waits without the lock,
+// which the opening goroutine needs to finish. On error p.mu is not held.
+func (p *Pipeline) lockOpened(ctx context.Context) error {
+	for {
+		p.mu.Lock()
+
+		if !p.active || p.stream != nil {
+			return nil
+		}
+
+		opened := p.opening
+		p.mu.Unlock()
+
+		select {
+		case <-opened:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the opening stream: %w", ctx.Err())
+		}
+	}
 }
 
 // Stop tears the preview down. The final event carries StateStopped;
