@@ -222,6 +222,7 @@ func (t *FormatTab) rebuild() {
 	t.fpsEntry.OnSubmitted = t.onFPSEntry
 
 	t.status = widget.NewLabel("")
+	t.status.Wrapping = fyne.TextWrapWord
 	t.current = widget.NewLabel("")
 
 	// Spec wording (UI_UX §5): "Apply format settings" / "Revert"; the

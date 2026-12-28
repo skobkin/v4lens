@@ -204,6 +204,11 @@ func TestFormatTabApplyWithoutRatesWhenQueryFails(t *testing.T) {
 		t.Fatalf("status = %q", r.tab.status.Text)
 	}
 
+	// A long explanation must wrap, not widen the window.
+	if w := r.tab.status.MinSize().Width; w > 400 {
+		t.Fatalf("status min width = %v", w)
+	}
+
 	r.tab.applyBtn.OnTapped()
 
 	if got := <-r.applied; got.Interval != nil {
