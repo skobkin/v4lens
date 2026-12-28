@@ -135,9 +135,12 @@ func (p *profileActions) written(key, name string, choose bool, unread []string,
 		go m.app.Refresh(key)
 	}
 
-	if len(unread) > 0 {
+	switch {
+	case len(unread) > 0:
 		m.setError(message)
-	} else {
+	case key != m.selected:
+		m.setBackground(message)
+	default:
 		m.setMessage(message)
 	}
 }

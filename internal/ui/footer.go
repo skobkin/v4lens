@@ -58,10 +58,18 @@ func (m *MainWindow) setMessage(text string) {
 	m.updateFooter()
 }
 
+// setBackground is setMessage for news the user did not ask for just now: an
+// error still on show keeps its place.
+func (m *MainWindow) setBackground(text string) {
+	if !m.msgIsError {
+		m.setMessage(text)
+	}
+}
+
 // setError shows a footer message that stays until the next action.
 func (m *MainWindow) setError(text string) {
 	m.clearMessage()
-	m.lastMsg = text
+	m.lastMsg, m.msgIsError = text, true
 	m.updateFooter()
 }
 
@@ -69,7 +77,7 @@ func (m *MainWindow) setError(text string) {
 func (m *MainWindow) clearMessage() {
 	m.stopMessageTimer()
 	m.msgGen++
-	m.lastMsg = ""
+	m.lastMsg, m.msgIsError = "", false
 }
 
 func (m *MainWindow) stopMessageTimer() {

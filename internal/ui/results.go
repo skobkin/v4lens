@@ -38,10 +38,12 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 
 	switch {
 	case m.windowHidden && !selected:
-	case res.Status == profile.StatusFull:
-		m.setMessage(message)
-	default:
+	case res.Status != profile.StatusFull:
 		m.setError(message)
+	case ev.Automatic || !selected:
+		m.setBackground(message)
+	default:
+		m.setMessage(message)
 	}
 
 	m.refreshProfiles()

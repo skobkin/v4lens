@@ -202,3 +202,39 @@ func TestApplyErrorFollowsTheManualRule(t *testing.T) {
 		t.Fatal("a dialog opened on the hidden window")
 	}
 }
+
+func TestAnUnreadErrorOutlastsBackgroundSuccesses(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	success := func(i int, automatic bool) {
+		key := r.keyOf(i)
+		r.m.onEvent(app.ApplyFinished{Key: key, Result: profile.ApplyResult{Key: key, Profile: "Night"}, Automatic: automatic})
+	}
+	failed := failedResult()
+	failed.Key = r.keyOf(0)
+	r.m.onEvent(app.ApplyFinished{Key: failed.Key, Result: failed, Automatic: true})
+	want := r.m.footerMsg.Text
+
+	success(0, true)
+	success(1, false)
+	success(1, true)
+
+	if got := r.m.footerMsg.Text; got != want {
+		t.Fatalf("footer = %q, want the error %q", got, want)
+	}
+
+	// A newer error does replace it.
+	other := failedResult()
+	other.Key = r.keyOf(1)
+	r.m.onEvent(app.ApplyFinished{Key: other.Key, Result: other, Automatic: true})
+
+	if !footerHas(r, "Cam B: ") {
+		t.Fatalf("footer = %q", r.m.footerMsg.Text)
+	}
+
+	r.m.clearMessage()
+	success(1, true)
+
+	if !footerHas(r, "applied") {
+		t.Fatalf("footer = %q after the error was dismissed", r.m.footerMsg.Text)
+	}
+}

@@ -120,6 +120,7 @@ type MainWindow struct {
 	// could not be read.
 	ctrlErr, fmtErr error
 	lastMsg         string
+	msgIsError      bool
 }
 
 // NewMainWindow builds the window (not yet subscribed to events). dirs
