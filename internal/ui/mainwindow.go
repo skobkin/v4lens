@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -21,7 +20,6 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 	"git.skobk.in/skobkin/v4lens/internal/platform"
 	"git.skobk.in/skobkin/v4lens/internal/preview"
-	"git.skobk.in/skobkin/v4lens/internal/profile"
 	"git.skobk.in/skobkin/v4lens/internal/resources"
 	"git.skobk.in/skobkin/v4lens/internal/ui/viewmodel"
 )
@@ -64,7 +62,12 @@ type MainWindow struct {
 	profileTitle *widget.Label
 	profileState *widget.Label
 	warnIcon     *widget.Icon
+	warnText     *widget.Label
 	footerMsg    *widget.Label
+	// msgTTL is how long a footer message that is no error stays.
+	msgTTL   time.Duration
+	msgTimer *time.Timer
+	msgGen   int
 
 	actions  *profileActions
 	prefsWin *PreferencesWindow
@@ -122,6 +125,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m := &MainWindow{fa: fa, app: a, dirs: dirs, log: log, win: fa.NewWindow(windowTitle)}
 	m.files = new(fileQueue).add
 	m.notify = fa.SendNotification
+	m.msgTTL = messageTTL
 	m.windowHidden = true
 
 	m.statusDot = newStatusDot()
@@ -178,19 +182,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.profileState = widget.NewLabel("")
 	m.profileState.Importance = widget.LowImportance
 
-	m.warnIcon = widget.NewIcon(theme.WarningIcon())
-	m.warnIcon.Hide()
-
-	m.footerMsg = widget.NewLabel("Starting…")
-	m.footerMsg.Truncation = fyne.TextTruncateEllipsis
-
-	left := container.NewHBox(m.profileStar, container.NewVBox(m.profileTitle, m.profileState))
-	right := container.NewHBox(m.warnIcon, m.footerMsg)
-
-	m.footerBar = container.NewVBox(
-		widget.NewSeparator(),
-		container.NewHBox(left, layout.NewSpacer(), right),
-	)
+	m.footerBar = m.newFooter()
 
 	// Two captioned groups (Camera / Profile) with a hairline divider
 	// between them; the actions pin to the right edge.
@@ -233,12 +225,19 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.format.Lookup = func() string { return m.selected }
 	// An exclusive mutation is about to change device state under us: stale
 	// coalesced writes must never land afterwards.
-	m.format.BeforeApply = m.resetCoalescer
+	m.format.BeforeApply = func() {
+		m.clearMessage()
+		m.resetCoalescer()
+	}
 	m.format.Apply = a.ApplyFormat
 	m.format.QueryIntervals = a.QueryIntervals
 	m.format.OnDirty = m.updateFooter
 
-	m.saveBtn.OnTapped = func() { m.afterWrites(m.actions.save) }
+	m.saveBtn.OnTapped = func() {
+		m.clearMessage()
+		m.updateFooter()
+		m.afterWrites(m.actions.save)
+	}
 
 	m.win.SetCloseIntercept(m.onClose)
 	m.updateActions()
@@ -340,6 +339,7 @@ func (m *MainWindow) quit() {
 	m.onClose()
 	m.stopCoalescer()
 
+	m.stopMessageTimer()
 	m.stopUpdateWork()
 	m.shutdownSelfUpdate()
 
@@ -376,6 +376,8 @@ func (m *MainWindow) previewDevice(key string) {
 	if key == "" || m.preview == nil {
 		return
 	}
+
+	m.clearMessage()
 
 	if key != m.selected {
 		m.selectDevice(key)
@@ -521,7 +523,7 @@ func (m *MainWindow) selectDevice(key string) {
 	m.syncProfileSelector()
 	m.snap = nil
 	m.fmtSnap = nil
-	m.lastMsg = ""
+	m.clearMessage()
 	m.ctrlErr, m.fmtErr = nil, nil
 
 	// Nothing of the previous device may stay usable.
@@ -554,7 +556,8 @@ func (m *MainWindow) updateConnection() {
 		// Nothing queued may hit the device when it returns.
 		m.resetCoalescer()
 	case !m.connected && connected:
-		m.ctrlErr, m.fmtErr = nil, nil
+		m.readAgain(&m.ctrlErr, controlsPart)
+		m.readAgain(&m.fmtErr, formatPart)
 	}
 
 	m.connected = connected
@@ -636,8 +639,7 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 
 	// What is already shown stays, and the failure is only worth a message.
 	if shown {
-		m.lastMsg = readFailure(part, ev.Err)
-		m.updateFooter()
+		m.setError(readFailure(part, ev.Err))
 
 		// No read-back will correct a widget left ahead of the device.
 		if ev.Part == app.SnapshotControls {
@@ -664,7 +666,7 @@ func readFailure(part string, err error) string {
 // footer.
 func (m *MainWindow) readAgain(failure *error, part string) {
 	if *failure != nil && m.lastMsg == readFailure(part, *failure) {
-		m.lastMsg = ""
+		m.clearMessage()
 	}
 
 	*failure = nil
@@ -928,7 +930,9 @@ func (m *MainWindow) controlHooks() Hooks {
 			}
 
 			if err != nil {
-				m.lastMsg = fmt.Sprintf("Write failed: %v", err)
+				m.setError(fmt.Sprintf("Write failed: %v", err))
+
+				return
 			}
 
 			m.updateFooter()
@@ -938,7 +942,7 @@ func (m *MainWindow) controlHooks() Hooks {
 
 // writeQueued drops the previous message in favor of the write progress.
 func (m *MainWindow) writeQueued() {
-	m.lastMsg = ""
+	m.clearMessage()
 	m.updateFooter()
 }
 
@@ -966,8 +970,7 @@ func (m *MainWindow) onWriteResult(from *viewmodel.Coalescer, id uint32, wr doma
 	}
 
 	if err != nil {
-		m.lastMsg = fmt.Sprintf("Write failed: %v", err)
-		m.updateFooter()
+		m.setError(fmt.Sprintf("Write failed: %v", err))
 
 		return
 	}
@@ -1135,92 +1138,3 @@ func (m *MainWindow) flushThen(fn func()) {
 
 // saveWaitTimeout bounds how long Save waits for pending writes.
 const saveWaitTimeout = 5 * time.Second
-
-// ---- footer ----
-
-// updateFooter renders the state bar. Left: the profile context — star
-// when the profile is the device's default, bold profile name, truthful
-// dirty-state subtext. Right: the actionable truth of the moment wins —
-// the last apply/write message, then in-flight writes, then the resting
-// dirty warning (spec §7).
-func (m *MainWindow) updateFooter() {
-	switch {
-	case m.selected == "":
-		m.profileTitle.SetText("No device selected")
-		m.profileState.SetText("")
-	case m.profileName == "":
-		m.profileTitle.SetText(m.displayName(m.selected))
-		m.profileState.SetText("No profile selected")
-	default:
-		m.profileTitle.SetText(m.profileName)
-
-		diffs := m.profileDiffs()
-
-		switch {
-		case diffs < 0:
-			m.profileState.SetText("Profile state unknown")
-		case diffs == 0:
-			m.profileState.SetText("Profile matches device")
-		default:
-			m.profileState.SetText(fmt.Sprintf("%d difference(s) — Save to capture current state", diffs))
-		}
-	}
-
-	dirty := m.profileName != "" && m.profileDiffs() > 0
-	writes := m.unsettledWrites()
-
-	switch {
-	case m.lastMsg != "":
-		m.footerMsg.SetText(m.lastMsg)
-	case writes > 0:
-		m.footerMsg.SetText(fmt.Sprintf("%d write(s) in flight", writes))
-	case dirty:
-		m.footerMsg.SetText("Camera settings differ from saved profile")
-	default:
-		m.footerMsg.SetText("")
-	}
-
-	if dirty && m.lastMsg == "" && writes == 0 {
-		m.warnIcon.Show()
-	} else {
-		m.warnIcon.Hide()
-	}
-
-	if m.isDefaultSelected() {
-		m.profileStar.Show()
-	} else {
-		m.profileStar.Hide()
-	}
-}
-
-// profileDiffs counts the profile-managed differences between the selected
-// profile and the effective device state; -1 when not computable yet.
-func (m *MainWindow) profileDiffs() int {
-	if m.profileName == "" || m.snap == nil {
-		return -1
-	}
-
-	p := m.currentProfile()
-	if p == nil {
-		return -1
-	}
-
-	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values, Inactive: map[uint32]bool{}}
-
-	for _, d := range m.snap.Descriptors {
-		if d.CurFlags.Has(domain.FlagInactive) {
-			snapshot.Inactive[d.ID] = true
-		}
-	}
-
-	// A profile without a capture section needs no format snapshot.
-	if p.Capture != nil {
-		if m.fmtSnap == nil {
-			return -1
-		}
-
-		snapshot.Capture = m.fmtSnap.Active
-	}
-
-	return len(profile.Dirty(p, snapshot))
-}

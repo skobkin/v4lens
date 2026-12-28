@@ -37,8 +37,12 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 		message = m.displayName(ev.Key) + ": " + message
 	}
 
-	if selected || !m.windowHidden {
-		m.lastMsg = message
+	switch {
+	case m.windowHidden && !selected:
+	case res.Status == profile.StatusFull:
+		m.setMessage(message)
+	default:
+		m.setError(message)
 	}
 
 	m.refreshProfiles()
@@ -91,8 +95,7 @@ func (m *MainWindow) sendNotification(key, text string) {
 // reportError shows a failure where it can be seen: a dialog, or while the
 // window is hidden a notification if mayNotify.
 func (m *MainWindow) reportError(key string, err error, mayNotify bool) {
-	m.lastMsg = err.Error()
-	m.updateFooter()
+	m.setError(err.Error())
 
 	switch {
 	case !m.windowHidden:

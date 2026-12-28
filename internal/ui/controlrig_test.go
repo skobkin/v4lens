@@ -364,6 +364,7 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 
 	t.Cleanup(func() {
 		r.m.stopCoalescer()
+		r.m.stopMessageTimer()
 		a.Stop()
 	})
 

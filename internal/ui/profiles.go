@@ -36,9 +36,16 @@ func (p *profileActions) save() {
 	}
 }
 
+// began drops the message of the action before.
+func (p *profileActions) began() {
+	p.m.clearMessage()
+	p.m.updateFooter()
+}
+
 // saveAs prompts for a new profile name and saves the effective state.
 func (p *profileActions) saveAs() {
 	m := p.m
+	p.began()
 
 	key := m.selected
 	if key == "" || !m.connected {
@@ -116,8 +123,11 @@ func (p *profileActions) written(key, name string, choose bool, unread []string,
 		go m.app.Refresh(key)
 	}
 
-	m.lastMsg = message
-	m.updateFooter()
+	if len(unread) > 0 {
+		m.setError(message)
+	} else {
+		m.setMessage(message)
+	}
 }
 
 // askName asks for a profile name, starting from initial; problem says why
@@ -146,6 +156,8 @@ func (p *profileActions) askName(title, confirm, initial, problem string, done f
 
 // rename renames the selected profile.
 func (p *profileActions) rename() {
+	p.began()
+
 	key, old := p.m.selected, p.m.profileName
 	if key == "" || old == "" {
 		return
@@ -187,6 +199,7 @@ func (p *profileActions) askRename(key, old, typed, problem string) {
 // (apply-on-start and reconnect reference it), or clears the mark.
 func (p *profileActions) setDefault() {
 	m := p.m
+	p.began()
 
 	key, name := m.selected, m.profileName
 	if key == "" || name == "" {
@@ -214,6 +227,7 @@ func (p *profileActions) setDefault() {
 // remove deletes the selected profile after confirmation.
 func (p *profileActions) remove() {
 	m := p.m
+	p.began()
 
 	key, name := m.selected, m.profileName
 	if key == "" || name == "" {
@@ -250,6 +264,7 @@ func (p *profileActions) applyNow(key, name string) {
 	}
 
 	m := p.m
+	p.began()
 
 	go func() {
 		if _, err := m.app.ApplyProfile(key, name); err != nil {

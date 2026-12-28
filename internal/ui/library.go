@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"slices"
 	"sync"
 
@@ -216,11 +215,11 @@ func (m *MainWindow) setProfile(name string) {
 // chooseProfile is the user picking a profile: it is applied, or only
 // selected while the camera is away.
 func (m *MainWindow) chooseProfile(name string) {
+	m.clearMessage()
 	m.setProfile(name)
 
 	if !m.connected {
-		m.lastMsg = fmt.Sprintf("Selected %q; camera disconnected, nothing applied.", name)
-		m.updateFooter()
+		m.setMessage("Selected " + quoted(name) + "; camera disconnected, nothing applied.")
 
 		return
 	}

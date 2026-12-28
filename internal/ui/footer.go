@@ -1,0 +1,161 @@
+package ui
+
+import (
+	"fmt"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+
+	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/profile"
+)
+
+// messageTTL is how long a footer message that is no error stays.
+const messageTTL = 8 * time.Second
+
+// newFooter builds the state bar. The message gets the width the two sides
+// leave, so that it is never cut to nothing.
+func (m *MainWindow) newFooter() *fyne.Container {
+	m.footerMsg = widget.NewLabel("Starting…")
+	m.footerMsg.Truncation = fyne.TextTruncateEllipsis
+	m.footerMsg.Alignment = fyne.TextAlignTrailing
+
+	m.warnIcon = widget.NewIcon(theme.WarningIcon())
+	m.warnIcon.Hide()
+
+	m.warnText = widget.NewLabel("Camera settings differ from saved profile")
+	m.warnText.Hide()
+
+	left := container.NewHBox(m.profileStar, container.NewVBox(m.profileTitle, m.profileState))
+	right := container.NewHBox(m.warnIcon, m.warnText)
+
+	return container.NewVBox(
+		widget.NewSeparator(),
+		container.NewBorder(nil, nil, left, right, m.footerMsg),
+	)
+}
+
+// setMessage shows a footer message until it expires or the next action.
+func (m *MainWindow) setMessage(text string) {
+	m.clearMessage()
+	m.lastMsg = text
+
+	gen := m.msgGen
+	m.msgTimer = time.AfterFunc(m.msgTTL, func() {
+		m.dispatch(func() {
+			if gen == m.msgGen {
+				m.lastMsg = ""
+				m.updateFooter()
+			}
+		})
+	})
+
+	m.updateFooter()
+}
+
+// setError shows a footer message that stays until the next action.
+func (m *MainWindow) setError(text string) {
+	m.clearMessage()
+	m.lastMsg = text
+	m.updateFooter()
+}
+
+// clearMessage drops the message; the footer follows with the next update.
+func (m *MainWindow) clearMessage() {
+	m.stopMessageTimer()
+	m.msgGen++
+	m.lastMsg = ""
+}
+
+func (m *MainWindow) stopMessageTimer() {
+	if m.msgTimer != nil {
+		m.msgTimer.Stop()
+		m.msgTimer = nil
+	}
+}
+
+// updateFooter renders the state bar. Left: the profile context — star
+// when the profile is the device's default, bold profile name, truthful
+// dirty-state subtext. Middle: the last apply/write message, else the
+// writes in flight. Right: the dirty warning (spec §7).
+func (m *MainWindow) updateFooter() {
+	switch {
+	case m.selected == "":
+		m.profileTitle.SetText("No device selected")
+		m.profileState.SetText("")
+	case m.profileName == "":
+		m.profileTitle.SetText(m.displayName(m.selected))
+		m.profileState.SetText("No profile selected")
+	default:
+		m.profileTitle.SetText(m.profileName)
+
+		switch diffs := m.profileDiffs(); {
+		case !m.connected:
+			m.profileState.SetText("Camera disconnected")
+		case diffs < 0:
+			m.profileState.SetText("Profile state unknown")
+		case diffs == 0:
+			m.profileState.SetText("Profile matches device")
+		default:
+			m.profileState.SetText(fmt.Sprintf("%d difference(s) — Save to capture current state", diffs))
+		}
+	}
+
+	switch writes := m.unsettledWrites(); {
+	case m.lastMsg != "":
+		m.footerMsg.SetText(m.lastMsg)
+	case writes > 0:
+		m.footerMsg.SetText(fmt.Sprintf("%d write(s) in flight", writes))
+	default:
+		m.footerMsg.SetText("")
+	}
+
+	if m.connected && m.profileName != "" && m.profileDiffs() > 0 {
+		m.warnIcon.Show()
+		m.warnText.Show()
+	} else {
+		m.warnIcon.Hide()
+		m.warnText.Hide()
+	}
+
+	if m.isDefaultSelected() {
+		m.profileStar.Show()
+	} else {
+		m.profileStar.Hide()
+	}
+}
+
+// profileDiffs counts the profile-managed differences between the selected
+// profile and the effective device state; -1 when not computable yet.
+func (m *MainWindow) profileDiffs() int {
+	if m.profileName == "" || m.snap == nil {
+		return -1
+	}
+
+	p := m.currentProfile()
+	if p == nil {
+		return -1
+	}
+
+	snapshot := profile.DeviceSnapshot{Controls: m.snap.Values, Inactive: map[uint32]bool{}}
+
+	for _, d := range m.snap.Descriptors {
+		if d.CurFlags.Has(domain.FlagInactive) {
+			snapshot.Inactive[d.ID] = true
+		}
+	}
+
+	// A profile without a capture section needs no format snapshot.
+	if p.Capture != nil {
+		if m.fmtSnap == nil {
+			return -1
+		}
+
+		snapshot.Capture = m.fmtSnap.Active
+	}
+
+	return len(profile.Dirty(p, snapshot))
+}

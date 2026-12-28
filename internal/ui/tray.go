@@ -204,6 +204,9 @@ func (m *MainWindow) showMainWindow() {
 }
 
 func (m *MainWindow) toggleAutostart() {
+	m.clearMessage()
+	m.updateFooter()
+
 	m.files(func() {
 		var err error
 
@@ -224,6 +227,9 @@ func (m *MainWindow) toggleAutostart() {
 }
 
 func (m *MainWindow) toggleApplyOnStart() {
+	m.clearMessage()
+	m.updateFooter()
+
 	m.files(func() {
 		prefs := m.app.Prefs()
 		prefs.ApplyOnStart = !prefs.ApplyOnStart

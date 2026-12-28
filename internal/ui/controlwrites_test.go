@@ -90,6 +90,7 @@ func TestProfileApplyWinsOverAnEarlierWrite(t *testing.T) {
 	}
 
 	r.m.refreshProfiles()
+	r.until("the profile is listed", func() bool { return slices.Contains(r.m.profileSel.Options, "Desk") })
 
 	release := r.cams[0].hold(t)
 

@@ -82,6 +82,7 @@ func newUIFixture(t *testing.T) *uiFixture {
 
 	f := &uiFixture{t: t, app: a, store: store, window: m, q: q}
 	t.Cleanup(m.stopCoalescer)
+	t.Cleanup(m.stopMessageTimer)
 
 	return f
 }
@@ -296,8 +297,8 @@ func TestMainWindowFooterDirtyStates(t *testing.T) {
 		t.Fatalf("footer state = %q, want dirty state", got)
 	}
 
-	if got := m.footerMsg.Text; got != "Camera settings differ from saved profile" {
-		t.Fatalf("footer message = %q, want the dirty warning", got)
+	if !m.warnText.Visible() || m.warnText.Text != "Camera settings differ from saved profile" {
+		t.Fatalf("footer warning = %q, want the dirty warning", m.warnText.Text)
 	}
 
 	if !m.warnIcon.Visible() {
