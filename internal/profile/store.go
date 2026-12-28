@@ -197,6 +197,14 @@ func (s *Store) Exists(key, name string) bool {
 	return err == nil && found
 }
 
+// SameProfile reports whether both names lead to one stored file.
+func (s *Store) SameProfile(key, a, b string) bool {
+	pa, foundA, errA := s.find(key, a)
+	pb, foundB, errB := s.find(key, b)
+
+	return errA == nil && errB == nil && foundA && foundB && pa == pb
+}
+
 // storedName returns the name recorded inside a profile file, "" when it
 // cannot be read. Results are cached until the file's time or size change.
 func (s *Store) storedName(path string, info fs.FileInfo) string {

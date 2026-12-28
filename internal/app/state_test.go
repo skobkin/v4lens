@@ -2,8 +2,11 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"testing"
+
+	"git.skobk.in/skobkin/v4lens/internal/profile"
 )
 
 func TestPrefsDefaultsAreNotShared(t *testing.T) {
@@ -89,4 +92,56 @@ func TestDeletingTheDefaultProfileClearsDefault(t *testing.T) {
 	if got := a.DefaultProfile(testKey); got != "" {
 		t.Fatalf("default = %q after delete", got)
 	}
+}
+
+func TestDeleteAndRenameFollowARawNameDefault(t *testing.T) {
+	setup := func(t *testing.T) *App {
+		t.Helper()
+
+		a, _, _ := hookApp(t, nil)
+
+		// An earlier version kept "-foo" in foo.yaml and as the default.
+		if err := a.ProfileStore().Save(testKey, &profile.Profile{Name: "foo"}); err != nil {
+			t.Fatal(err)
+		}
+
+		path, err := a.ProfileStore().Path(testKey, "foo")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte("name: -foo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := a.SetDefaultProfile(testKey, "-foo"); err != nil {
+			t.Fatal(err)
+		}
+
+		return a
+	}
+
+	t.Run("delete", func(t *testing.T) {
+		a := setup(t)
+
+		if err := a.DeleteProfile(testKey, "foo"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := a.DefaultProfile(testKey); got != "" {
+			t.Fatalf("default = %q", got)
+		}
+	})
+
+	t.Run("rename", func(t *testing.T) {
+		a := setup(t)
+
+		if err := a.RenameProfile(testKey, "foo", "bar"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := a.DefaultProfile(testKey); got != "bar" {
+			t.Fatalf("default = %q", got)
+		}
+	})
 }

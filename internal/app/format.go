@@ -211,11 +211,14 @@ func (a *App) TryCaptureConfig(key string, cfg domain.CaptureConfig) (domain.Cap
 
 // DeleteProfile removes a stored profile, and the default pointing at it.
 func (a *App) DeleteProfile(key, name string) error {
+	// Asked before deleting: afterwards neither name leads to a file.
+	wasDefault := a.isDefault(key, name)
+
 	if err := a.opts.Profiles.Delete(key, name); err != nil {
 		return err
 	}
 
-	if a.DefaultProfile(key) != name {
+	if !wasDefault {
 		return nil
 	}
 
@@ -225,15 +228,25 @@ func (a *App) DeleteProfile(key, name string) error {
 // RenameProfile renames a stored profile and updates the default reference
 // so the default survives the rename.
 func (a *App) RenameProfile(key, oldName, newName string) error {
+	wasDefault := a.isDefault(key, oldName)
+
 	if err := a.opts.Profiles.Rename(key, oldName, newName); err != nil {
 		return err
 	}
 
-	if a.Prefs().Defaults[key] != oldName {
+	if !wasDefault {
 		return nil
 	}
 
 	return a.SetDefaultProfile(key, newName)
+}
+
+// isDefault reports whether the device default leads to the same file as
+// name; an earlier version may have recorded it under another spelling.
+func (a *App) isDefault(key, name string) bool {
+	def := a.DefaultProfile(key)
+
+	return def != "" && a.opts.Profiles.SameProfile(key, def, name)
 }
 
 // ProfileExists reports whether the device has a profile of this name.
