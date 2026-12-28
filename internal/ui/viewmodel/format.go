@@ -80,8 +80,13 @@ func (vm *FormatVM) Refresh(inputs []domain.InputInfo, formats []domain.FormatDe
 	vm.Inputs = inputs
 	vm.Formats = formats
 
-	listed := slices.ContainsFunc(inputs, func(in domain.InputInfo) bool { return in.Index == vm.staged.Input })
-	if vm.Dirty() && (!listed || vm.formatOf(vm.staged.FourCC) == nil) {
+	// Only a staged choice can go stale: the active input and format stand even
+	// when the device does not list them.
+	inputGone := vm.staged.Input != vm.Active.Input &&
+		!slices.ContainsFunc(inputs, func(in domain.InputInfo) bool { return in.Index == vm.staged.Input })
+	formatGone := vm.staged.FourCC != vm.Active.FourCC && vm.formatOf(vm.staged.FourCC) == nil
+
+	if inputGone || formatGone {
 		vm.SetActive(vm.Active, inputs, formats)
 
 		return
@@ -107,6 +112,12 @@ func (vm *FormatVM) SelectInput(idx uint32) {
 	vm.Uncertain = idx != vm.Active.Input
 
 	if vm.Uncertain {
+		return
+	}
+
+	// The active size stays even when the device does not list it.
+	if vm.staged.FourCC == vm.Active.FourCC &&
+		vm.staged.Width == vm.Active.Width && vm.staged.Height == vm.Active.Height {
 		return
 	}
 

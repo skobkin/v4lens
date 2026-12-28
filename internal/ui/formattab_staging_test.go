@@ -501,3 +501,49 @@ func TestFormatTabUnavailableKeepsValuesAcrossRefresh(t *testing.T) {
 		t.Fatal("available again: inputs, Apply and Revert must return")
 	}
 }
+
+// A refresh reports the device; it never stages a change of its own.
+func TestFormatTabRefreshNeverStages(t *testing.T) {
+	offList := activeUYVY()
+	offList.Width, offList.Height = 1024, 576
+
+	unlisted := activeUYVY()
+	unlisted.FourCC = "GREY"
+
+	for _, tc := range []struct {
+		name   string
+		active domain.CaptureConfig
+	}{{"size not listed", offList}, {"format not listed", unlisted}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tab := newStagingTab(t)
+			active := tc.active
+			tab.SetSnapshot(oneInput, twoFormats, active)
+			tab.SetSnapshot(oneInput, twoFormats, active)
+
+			if tab.VM().Dirty() {
+				t.Fatalf("refresh staged %+v", tab.VM().Staged())
+			}
+
+			tab.inputSel.OnChanged(tab.inputSel.Selected)
+
+			if tab.VM().Dirty() {
+				t.Fatalf("re-picking the input staged %+v", tab.VM().Staged())
+			}
+
+			// With a rate staged, the refresh leaves it the only change.
+			active.Interval = &domain.FrameInterval{Num: 1, Den: 60}
+			tab.SetSnapshot(oneInput, twoFormats, active)
+
+			if err := tab.VM().SelectInterval(domain.FrameInterval{Num: 1, Den: 30}); err != nil {
+				t.Fatal(err)
+			}
+
+			want := tab.VM().Staged()
+			tab.SetSnapshot(oneInput, twoFormats, active)
+
+			if got := tab.VM().Staged(); !got.Equal(want) {
+				t.Fatalf("staged %+v, want %+v", got, want)
+			}
+		})
+	}
+}
