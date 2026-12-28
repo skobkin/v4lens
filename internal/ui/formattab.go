@@ -37,6 +37,8 @@ type FormatTab struct {
 	QueryIntervals func(key string, cc domain.FOURCC, w, h uint32) ([]domain.IntervalCap, error)
 	// OnDirty re-renders footer state after staging changes.
 	OnDirty func()
+	// ReportError shows a failed apply of the device; nil opens a dialog.
+	ReportError func(key string, err error)
 	// Dispatch defaults to fyne.Do; tests inject a synchronous runner.
 	Dispatch func(fn func())
 
@@ -602,6 +604,15 @@ func (t *FormatTab) syncStagedSize() {
 	setEntries(t.wEntry, t.hEntry, staged.Width, staged.Height)
 }
 
+func (t *FormatTab) report(key string, err error) {
+	switch {
+	case t.ReportError != nil:
+		t.ReportError(key, err)
+	case t.lookup() == key:
+		dialog.ShowError(err, t.win)
+	}
+}
+
 func (t *FormatTab) onApply() {
 	if t.vm == nil || t.Apply == nil {
 		return
@@ -660,8 +671,8 @@ func (t *FormatTab) onApply() {
 			delete(t.applying, key)
 
 			// The failure is news even before the device's snapshot is back.
-			if err != nil && t.lookup() == key {
-				dialog.ShowError(err, t.win)
+			if err != nil {
+				t.report(key, err)
 			}
 
 			if t.vm == nil {

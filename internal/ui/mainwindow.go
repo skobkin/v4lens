@@ -249,6 +249,12 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.format.Apply = a.ApplyFormat
 	m.format.QueryIntervals = a.QueryIntervals
 	m.format.OnDirty = m.updateFooter
+	// Like a failed manual profile apply: a hidden window cannot hold a dialog.
+	m.format.ReportError = func(key string, err error) {
+		if key == m.selected || m.windowHidden {
+			m.reportError(key, fmt.Errorf("apply capture format: %w", err), m.app.Prefs().NotifyApplyIssues)
+		}
+	}
 
 	m.saveBtn.OnTapped = func() {
 		m.clearMessage()

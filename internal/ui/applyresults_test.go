@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/domain"
 	"git.skobk.in/skobkin/v4lens/internal/profile"
 )
 
@@ -236,5 +237,21 @@ func TestAnUnreadErrorOutlastsBackgroundSuccesses(t *testing.T) {
 
 	if !footerHas(r, "applied") {
 		t.Fatalf("footer = %q after the error was dismissed", r.m.footerMsg.Text)
+	}
+}
+
+func TestAFormatApplyFailureWhileHiddenIsNotified(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	sent := notifications(r.m)
+	r.m.format.Apply = func(string, domain.CaptureConfig) (domain.CaptureConfig, error) {
+		return domain.CaptureConfig{}, errInjected
+	}
+
+	r.m.onClose()
+	r.m.format.onApply()
+	r.until("a notification is sent", func() bool { return len(*sent) > 0 })
+
+	if dialogs(r.m) != 0 || !strings.Contains((*sent)[0].Content, errInjected.Error()) {
+		t.Fatalf("%d dialogs, %q", dialogs(r.m), (*sent)[0].Content)
 	}
 }
