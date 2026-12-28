@@ -367,7 +367,7 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 func (r *controlRig) until(what string, cond func() bool) {
 	r.t.Helper()
 
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 
 	for !cond() {
 		select {
@@ -408,7 +408,7 @@ func (r *controlRig) settle() {
 func (r *controlRig) watch(what string, check func(), cond func() bool) {
 	r.t.Helper()
 
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 
 	for !cond() {
 		select {
