@@ -95,6 +95,7 @@ func (a *App) WriteControl(ctx context.Context, key string, id uint32, v domain.
 		}
 
 		wr = res
+		wr.Seq = a.seq.Add(1)
 
 		return nil
 	})
@@ -137,6 +138,7 @@ func (a *App) WriteControlExclusive(ctx context.Context, key string, id uint32, 
 		}
 
 		wr = res
+		wr.Seq = a.seq.Add(1)
 
 		return nil
 	})

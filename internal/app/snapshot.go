@@ -13,7 +13,8 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
-// RefreshControls republishes the control snapshot of one device. It blocks
+// RefreshControls republishes the control snapshot of one device, or why it
+// could not be read. It blocks
 // on device I/O and on any running mutation: call it from a goroutine, never
 // from a UI callback.
 func (a *App) RefreshControls(key string) {
@@ -21,8 +22,8 @@ func (a *App) RefreshControls(key string) {
 }
 
 // refreshSnapshots publishes the control and format snapshots for one
-// device. Each part is published when it could be read, whatever happened
-// to the other one.
+// device. Each part is published when it could be read, and its failure
+// otherwise, whatever happened to the other one.
 func (a *App) refreshSnapshots(key string) {
 	a.refresh(key, true)
 }
@@ -63,7 +64,9 @@ func (a *App) refresh(key string, withFormat bool) {
 	)
 
 	err = sess.Do(ctx, func(h device.Handle) error {
+		seq := a.seq.Add(1)
 		controls, controlsErr = a.readControlsSnapshot(ctx, h, key)
+		controls.Seq = seq
 
 		if withFormat {
 			format, fmtError = a.readFormatSnapshot(ctx, h, key)
@@ -86,6 +89,7 @@ func (a *App) refresh(key string, withFormat bool) {
 
 	if controlsErr != nil {
 		a.log.Warn("control snapshot failed", "device", key, "err", controlsErr)
+		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotControls, Err: controlsErr})
 	} else {
 		a.bus.Publish(controls)
 	}
@@ -96,12 +100,9 @@ func (a *App) refresh(key string, withFormat bool) {
 
 	if fmtError != nil {
 		a.log.Warn("format snapshot failed", "device", key, "err", fmtError)
+		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotFormat, Err: fmtError})
 	} else {
 		a.bus.Publish(format)
-	}
-
-	if controlsErr != nil && fmtError != nil {
-		a.bus.Publish(SnapshotFailed{Key: key, Err: errors.Join(controlsErr, fmtError)})
 	}
 }
 

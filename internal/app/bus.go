@@ -39,6 +39,9 @@ type ControlsSnapshot struct {
 	Key         string
 	Descriptors []domain.ControlDescriptor
 	Values      map[uint32]domain.ControlValue
+	// Seq compares with WriteResult.Seq: the values predate every write
+	// with a higher number.
+	Seq uint64
 }
 
 // FormatSnapshot carries input/format capabilities and the effective
@@ -50,11 +53,20 @@ type FormatSnapshot struct {
 	Active  domain.CaptureConfig
 }
 
-// SnapshotFailed reports that neither controls nor the capture format of a
-// device could be read.
+// SnapshotPart names one half of a device snapshot.
+type SnapshotPart int
+
+const (
+	SnapshotControls SnapshotPart = iota
+	SnapshotFormat
+)
+
+// SnapshotFailed reports that one part of a device snapshot could not be
+// read.
 type SnapshotFailed struct {
-	Key string
-	Err error
+	Key  string
+	Part SnapshotPart
+	Err  error
 }
 
 // ApplyFinished reports the structured outcome of one profile apply.

@@ -252,4 +252,7 @@ func (v ControlValue) String() string {
 type WriteResult struct {
 	Accepted  bool
 	Effective *ControlValue
+	// Seq places the write among the control reads of the running app; the
+	// app layer sets it. A read with a lower number predates the write.
+	Seq uint64
 }

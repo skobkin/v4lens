@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"git.skobk.in/skobkin/v4lens/internal/config"
@@ -100,6 +101,9 @@ type App struct {
 	// refreshLocks holds one lock per device key (see refresh). Lock order:
 	// a refresh lock, then the session, then mu, then the bus.
 	refreshLocks map[string]*sync.Mutex
+	// seq numbers control reads and writes (see WriteResult.Seq). One
+	// counter for all sessions, so a reconnect never goes back.
+	seq atomic.Uint64
 
 	mu      sync.Mutex
 	devices map[string]*devEntry

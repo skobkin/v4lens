@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -203,12 +204,22 @@ func TestSnapshotPartsPublishIndependently(t *testing.T) {
 	boom := errors.New("boom")
 
 	for name, tc := range map[string]struct {
-		setup                    func(*hookHandle)
-		controls, format, failed bool
+		setup            func(*hookHandle)
+		controls, format bool
+		failed           []SnapshotPart
 	}{
-		"controls fail": {setup: func(h *hookHandle) { h.enumErr = boom }, format: true},
-		"format fails":  {setup: func(h *hookHandle) { h.activeErr = boom }, controls: true},
-		"both fail":     {setup: func(h *hookHandle) { h.enumErr, h.activeErr = boom, boom }, failed: true},
+		"controls fail": {
+			setup: func(h *hookHandle) { h.enumErr = boom }, format: true,
+			failed: []SnapshotPart{SnapshotControls},
+		},
+		"format fails": {
+			setup: func(h *hookHandle) { h.activeErr = boom }, controls: true,
+			failed: []SnapshotPart{SnapshotFormat},
+		},
+		"both fail": {
+			setup:  func(h *hookHandle) { h.enumErr, h.activeErr = boom, boom },
+			failed: []SnapshotPart{SnapshotControls, SnapshotFormat},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, events := hookApp(t, tc.setup)
@@ -216,14 +227,20 @@ func TestSnapshotPartsPublishIndependently(t *testing.T) {
 
 			_, controls := lastOf[ControlsSnapshot](got)
 			_, format := lastOf[FormatSnapshot](got)
-			failed, isFailed := lastOf[SnapshotFailed](got)
+			var failed []SnapshotPart
 
-			if controls != tc.controls || format != tc.format || isFailed != tc.failed {
-				t.Fatalf("controls=%v format=%v failed=%v", controls, format, isFailed)
+			for _, ev := range got {
+				if f, ok := ev.(SnapshotFailed); ok {
+					if f.Key != testKey || !errors.Is(f.Err, boom) {
+						t.Fatalf("failure event wrong: %+v", f)
+					}
+
+					failed = append(failed, f.Part)
+				}
 			}
 
-			if tc.failed && (failed.Key != testKey || !errors.Is(failed.Err, boom)) {
-				t.Fatalf("failure event wrong: %+v", failed)
+			if controls != tc.controls || format != tc.format || !slices.Equal(failed, tc.failed) {
+				t.Fatalf("controls=%v format=%v failed=%v", controls, format, failed)
 			}
 		})
 	}
