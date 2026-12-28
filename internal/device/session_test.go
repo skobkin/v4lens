@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,5 +247,96 @@ func TestClassifyDeviceErr(t *testing.T) {
 
 	if errors.Is(classifyDeviceErr(unix.EINVAL), domain.ErrDisconnected) {
 		t.Fatal("EINVAL misclassified as disconnect")
+	}
+}
+
+func TestSessionStopReleasesQueuedDoWhileWorkerIsBusy(t *testing.T) {
+	s := NewSession(&recordingHandle{}, nil)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+
+	go func() {
+		first <- s.Do(context.Background(), func(Handle) error {
+			close(started)
+			<-release
+
+			return nil
+		})
+	}()
+
+	<-started
+
+	var ran atomic.Bool
+
+	second := make(chan error, 1)
+
+	go func() {
+		second <- s.Do(context.Background(), func(Handle) error {
+			ran.Store(true)
+
+			return nil
+		})
+	}()
+
+	waitQueued(t, s, 1)
+	s.Stop()
+
+	select {
+	case err := <-second:
+		if !errors.Is(err, ErrSessionClosed) {
+			t.Fatalf("queued op: %v, want ErrSessionClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued op still waiting after Stop")
+	}
+
+	// The running op is not abandoned: its caller gets the real outcome.
+	close(release)
+
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("running op: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("running op hung")
+	}
+
+	if ran.Load() {
+		t.Fatal("queued op ran on a stopped session")
+	}
+}
+
+func TestMutationDoAfterStop(t *testing.T) {
+	s := NewSession(&recordingHandle{}, nil)
+
+	m, err := s.BeginMutation(context.Background(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer m.Cancel()
+
+	s.Stop()
+
+	if err := m.Do(func(Handle) error {
+		t.Error("step ran on a stopped session")
+
+		return nil
+	}); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("err = %v, want ErrSessionClosed", err)
+	}
+}
+
+func waitQueued(t *testing.T, s *Session, n int) {
+	t.Helper()
+
+	for deadline := time.Now().Add(time.Second); len(s.shortQ) < n; {
+		if time.Now().After(deadline) {
+			t.Fatal("op never queued")
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }

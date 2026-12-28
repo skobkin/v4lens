@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -21,6 +22,9 @@ type shortOp struct {
 	fn    func(Handle) error
 	reply chan error
 	ctx   context.Context
+	// claimed is set by whoever takes the op first: the worker to run it,
+	// or the caller to withdraw it when the session stops.
+	claimed *atomic.Bool
 }
 
 // mutReq requests exclusive mutation ownership. abandoned is closed when
@@ -129,6 +133,18 @@ func (s *Session) exec(op shortOp) {
 		}
 	}()
 
+	// A withdrawn op has nobody waiting for it.
+	if !op.claimed.CompareAndSwap(false, true) {
+		return
+	}
+
+	// The worker may pick a queued op over the stop signal.
+	if s.IsClosed() {
+		op.reply <- ErrSessionClosed
+
+		return
+	}
+
 	if err := op.ctx.Err(); err != nil {
 		op.reply <- err
 
@@ -152,13 +168,14 @@ func (s *Session) drain() {
 }
 
 // Do queues a short op (single read/write/query). Ops run FIFO; while an
-// exclusive mutation is active they wait for it to finish.
+// exclusive mutation is active they wait for it to finish. Stopping the
+// session releases ops that have not started yet.
 func (s *Session) Do(ctx context.Context, op func(Handle) error) error {
 	if s.IsClosed() {
 		return ErrSessionClosed
 	}
 
-	q := shortOp{fn: op, reply: make(chan error, 1), ctx: ctx}
+	q := shortOp{fn: op, reply: make(chan error, 1), ctx: ctx, claimed: &atomic.Bool{}}
 
 	select {
 	case s.shortQ <- q:
@@ -177,6 +194,14 @@ func (s *Session) Do(ctx context.Context, op func(Handle) error) error {
 	case <-ctx.Done():
 
 		return ctx.Err()
+	case <-s.done:
+		if q.claimed.CompareAndSwap(false, true) {
+			return ErrSessionClosed
+		}
+
+		// Already running (or answered): wait, since op writes to the
+		// caller's variables.
+		return <-q.reply
 	}
 }
 
@@ -255,6 +280,10 @@ func (m *Mutation) Do(op func(Handle) error) error {
 			panic(fmt.Sprintf("mutation %q step panic: %v", m.name, r)) //nolint:revive // re-panic with context on the owner goroutine
 		}
 	}()
+
+	if m.s.IsClosed() {
+		return ErrSessionClosed
+	}
 
 	return classifyDeviceErr(op(m.s.h))
 }
