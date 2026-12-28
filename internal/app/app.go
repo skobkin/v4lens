@@ -526,6 +526,8 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 	}
 
 	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
+	// The stored name can differ from the one the file is listed under.
+	res.Profile = name
 
 	a.noteCaptureOutcome(key, res.Capture)
 
@@ -560,6 +562,7 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	}
 
 	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
+	res.Profile = name
 
 	a.noteCaptureOutcome(key, res.Capture)
 

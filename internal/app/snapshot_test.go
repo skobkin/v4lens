@@ -11,6 +11,7 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/device/fakebackend"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/platform"
 	"git.skobk.in/skobkin/v4lens/internal/profile"
 )
 
@@ -249,5 +250,27 @@ func TestSaveWithoutReadableFormat(t *testing.T) {
 
 	if len(p.Controls) == 0 {
 		t.Fatal("readable controls not saved")
+	}
+}
+
+func TestApplyResultCarriesRequestedName(t *testing.T) {
+	a, _, _ := hookApp(t, nil)
+
+	path, err := a.ProfileStore().Path(testKey, "foo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := platform.WriteFileAtomic(path, []byte("name: -foo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := a.ApplyProfile(testKey, "foo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Profile != "foo" {
+		t.Fatalf("result profile = %q, want the requested name", res.Profile)
 	}
 }

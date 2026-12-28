@@ -404,3 +404,48 @@ func TestApplyContextCancelled(t *testing.T) {
 		t.Fatalf("cancelled apply must not report success: %+v", res)
 	}
 }
+
+func TestApplyRetrySuccessIsFull(t *testing.T) {
+	b, sess := fakeCam(nil)
+	defer func() { _ = b.Close() }()
+	defer sess.Stop()
+
+	// Dependent before master: the first pass fails, the retry succeeds.
+	p := &Profile{Name: "P", Match: Match{Key: "x"}, Controls: []ControlSetting{
+		controlSetting(0x0098090c, "WB Temp", domain.TypeInteger, 3200),
+		{ID: 0x00980905, Name: "WB Auto", Value: domain.NewBoolValue(0x00980905, false)},
+	}}
+
+	res := NewApplier(nil).Apply(context.Background(), sess, "x", p, nil)
+
+	if res.Status != StatusFull {
+		t.Fatalf("status = %v (%+v)", res.Status, res)
+	}
+
+	if len(res.Steps) != 2 || res.Steps[0].ID != 0x0098090c || res.Steps[0].Status != StepApplied {
+		t.Fatalf("want one final outcome per control: %+v", res.Steps)
+	}
+}
+
+func TestApplyInactiveControlIsSkipped(t *testing.T) {
+	b, sess := fakeCam(nil)
+	defer func() { _ = b.Close() }()
+	defer sess.Stop()
+
+	// Saved with automatic white balance on: the temperature is inactive.
+	p := &Profile{Name: "P", Match: Match{Key: "x"}, Controls: []ControlSetting{
+		{ID: 0x00980905, Name: "WB Auto", Value: domain.NewBoolValue(0x00980905, true)},
+		controlSetting(0x0098090c, "WB Temp", domain.TypeInteger, 4600),
+	}}
+
+	res := NewApplier(nil).Apply(context.Background(), sess, "x", p, nil)
+
+	if res.Status != StatusFull || res.SkippedInactive() != 1 {
+		t.Fatalf("status = %v, skipped inactive = %d (%+v)", res.Status, res.SkippedInactive(), res)
+	}
+
+	temp := res.Steps[1]
+	if len(res.Steps) != 2 || temp.Status != StepSkipped || !temp.Inactive {
+		t.Fatalf("steps = %+v", res.Steps)
+	}
+}

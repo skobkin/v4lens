@@ -65,6 +65,8 @@ type StepOutcome struct {
 	Name   string
 	Status StepStatus
 	Reason string
+	// Inactive marks a control skipped because it is inactive.
+	Inactive bool
 
 	// Effective is the truthful read-back when one exists (nil for
 	// WRITE_ONLY and skipped/failed steps).
@@ -87,6 +89,20 @@ type ApplyResult struct {
 	Capture CaptureOutcome
 	Steps   []StepOutcome
 	Status  Status
+}
+
+// SkippedInactive counts the controls left alone because another setting
+// keeps them inactive. They do not make the result partial.
+func (r ApplyResult) SkippedInactive() int {
+	n := 0
+
+	for _, st := range r.Steps {
+		if st.Inactive {
+			n++
+		}
+	}
+
+	return n
 }
 
 // StreamOwner coordinates the apply with our own preview stream
@@ -318,22 +334,24 @@ func (a *Applier) applyControls(ctx context.Context, mut *device.Mutation, p *Pr
 		passes = DefaultRetryPasses
 	}
 
-	pending := p.Controls
+	// One outcome per control: a retry replaces the earlier attempt.
+	res.Steps = make([]StepOutcome, len(p.Controls))
+	pending := make([]int, len(p.Controls))
+
+	for i := range pending {
+		pending[i] = i
+	}
 
 	for pass := range passes {
-		byID := make(map[uint32]domain.ControlDescriptor, len(descs))
-		for _, d := range descs {
-			byID[d.ID] = d
-		}
+		byID := descriptorsByID(descs)
 
-		var retry []ControlSetting
+		var retry []int
 
-		for _, st := range pending {
-			out := a.applyOne(ctx, mut, byID, st)
-			res.Steps = append(res.Steps, out)
+		for _, i := range pending {
+			res.Steps[i] = a.applyOne(ctx, mut, byID, p.Controls[i])
 
-			if out.Status == StepFailed {
-				retry = append(retry, st)
+			if res.Steps[i].Status == StepFailed {
+				retry = append(retry, i)
 			}
 		}
 
@@ -343,18 +361,34 @@ func (a *Applier) applyControls(ctx context.Context, mut *device.Mutation, p *Pr
 			return
 		}
 
-		if pass == passes-1 {
-			break
-		}
-
 		// Step 8: refresh descriptors so dependency flags reflect the
-		// mode-changing writes of the previous pass.
+		// mode-changing writes of the previous pass. The last refresh tells
+		// which of the remaining failures are merely inactive.
 		if descs, err = a.enumerate(ctx, mut); err != nil {
-			res.Steps = append(res.Steps, failedSteps(pending, err.Error())...)
+			a.log.Warn("control refresh failed", "pass", pass+1, "err", err)
 
 			return
 		}
 	}
+
+	byID := descriptorsByID(descs)
+
+	for _, i := range pending {
+		if d, ok := byID[res.Steps[i].ID]; ok && d.CurFlags.Has(domain.FlagInactive) {
+			res.Steps[i].Status = StepSkipped
+			res.Steps[i].Reason = "control is inactive"
+			res.Steps[i].Inactive = true
+		}
+	}
+}
+
+func descriptorsByID(descs []domain.ControlDescriptor) map[uint32]domain.ControlDescriptor {
+	byID := make(map[uint32]domain.ControlDescriptor, len(descs))
+	for _, d := range descs {
+		byID[d.ID] = d
+	}
+
+	return byID
 }
 
 func (a *Applier) enumerate(ctx context.Context, mut *device.Mutation) ([]domain.ControlDescriptor, error) {
