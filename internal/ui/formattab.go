@@ -70,6 +70,10 @@ type FormatTab struct {
 	hEntry    *widget.Entry
 	fpsSel    *widget.Select
 	fpsEntry  *widget.Entry
+	// fpsShown is the text the tab last put into fpsEntry; anything else in a
+	// focused field is the user typing.
+	fpsShown  string
+	fpsKey    string
 	status    *widget.Label
 	current   *widget.Label
 	applyBtn  *widget.Button
@@ -217,9 +221,13 @@ func (t *FormatTab) rebuild() {
 	t.hEntry.OnSubmitted = func(string) { t.stageFromEntries() }
 
 	t.fpsSel = widget.NewSelect(nil, t.onFPSLabel)
-	t.fpsEntry = widget.NewEntry()
-	t.fpsEntry.SetPlaceHolder("fps or 1/60")
-	t.fpsEntry.OnSubmitted = t.onFPSEntry
+	// Kept across refreshes of one device so typing is not lost.
+	if t.fpsEntry == nil || t.fpsKey != t.key {
+		t.fpsEntry = widget.NewEntry()
+		t.fpsEntry.SetPlaceHolder("fps or 1/60")
+		t.fpsEntry.OnSubmitted = t.onFPSEntry
+		t.fpsShown, t.fpsKey = "", t.key
+	}
 
 	t.status = widget.NewLabel("")
 	t.status.Wrapping = fyne.TextWrapWord
@@ -398,6 +406,26 @@ func (t *FormatTab) onFPSEntry(s string) {
 		t.refresh()
 		t.syncFPSSelection()
 	}
+
+	t.syncFPSEntry(true)
+}
+
+// syncFPSEntry writes the staged rate into the exact field of a rate range.
+// Unless submitted, text the user is still typing is left alone.
+func (t *FormatTab) syncFPSEntry(submitted bool) {
+	iv := t.vm.Staged().Interval
+	if iv == nil || !hasRange(t.caps) {
+		return
+	}
+
+	typing := t.win != nil && t.win.Canvas().Focused() == fyne.Focusable(t.fpsEntry) &&
+		t.fpsEntry.Text != t.fpsShown
+	if typing && !submitted {
+		return
+	}
+
+	t.fpsShown = viewmodel.FormatFrameRate(*iv)
+	t.fpsEntry.SetText(t.fpsShown)
 }
 
 func (t *FormatTab) stageInterval(iv domain.FrameInterval) {
@@ -424,6 +452,8 @@ func (t *FormatTab) syncFPSSelection() {
 	if iv == nil {
 		return
 	}
+
+	t.syncFPSEntry(false)
 
 	if opt, ok := fpsOptionFor(t.fpsSel.Options, *iv); ok {
 		was := t.echo
@@ -546,6 +576,11 @@ func (t *FormatTab) onApply() {
 func (t *FormatTab) onRevert() {
 	if t.vm == nil {
 		return
+	}
+
+	// Revert discards typed text too.
+	if t.fpsEntry != nil {
+		t.fpsShown = t.fpsEntry.Text
 	}
 
 	t.vm.SetActive(t.vm.Active, t.vm.Inputs, t.vm.Formats)

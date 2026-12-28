@@ -450,3 +450,15 @@ func ParseFrameRate(s string) (domain.FrameInterval, error) {
 
 	return iv, nil
 }
+
+// FormatFrameRate renders iv the way ParseFrameRate reads it back: frames per
+// second when up to three decimals describe it, else the exact interval.
+func FormatFrameRate(iv domain.FrameInterval) string {
+	s := strings.TrimRight(strings.TrimRight(strconv.FormatFloat(fps(iv), 'f', 3, 64), "0"), ".")
+
+	if back, err := ParseFrameRate(s); err == nil && SameRate(back, iv) {
+		return s
+	}
+
+	return fmt.Sprintf("%d/%d", iv.Num, iv.Den)
+}

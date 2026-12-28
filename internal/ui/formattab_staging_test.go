@@ -620,3 +620,49 @@ func TestFormatTabFailedRateQueryShowsNoRate(t *testing.T) {
 		t.Fatalf("status = %q, want %q", r.tab.status.Text, want)
 	}
 }
+
+func rangedRates() []domain.IntervalCap {
+	return []domain.IntervalCap{{
+		Type: domain.IntervalContinuous,
+		Min:  domain.FrameInterval{Num: 1, Den: 60}, Max: domain.FrameInterval{Num: 1, Den: 5},
+	}}
+}
+
+func TestFormatTabExactRateFieldShowsStagedRate(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: rangedRates()})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.q.expect()
+
+	if got := r.tab.fpsEntry.Text; got != "60" {
+		t.Fatalf("field = %q, want the current rate", got)
+	}
+
+	for typed, want := range map[string]string{"240": "60", "29.97": "29.97", "1/7": "7", "3/20": "3/20", "1001/60000": "59.94"} {
+		r.tab.fpsEntry.SetText(typed)
+		r.tab.fpsEntry.OnSubmitted(typed)
+
+		if got := r.tab.fpsEntry.Text; got != want {
+			t.Fatalf("typed %q: field = %q, want %q", typed, got, want)
+		}
+	}
+}
+
+func TestFormatTabRefreshKeepsRateBeingTyped(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: rangedRates()})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.q.expect()
+
+	r.tab.win.Canvas().Focus(r.tab.fpsEntry)
+	r.tab.fpsEntry.SetText("2")
+
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+	r.q.expect()
+
+	if got := r.tab.fpsEntry.Text; got != "2" || !shows(r.tab, r.tab.fpsEntry) {
+		t.Fatalf("field = %q while typing", got)
+	}
+
+	if r.tab.win.Canvas().Focused() != r.tab.fpsEntry {
+		t.Fatal("the refresh took the field away")
+	}
+}
