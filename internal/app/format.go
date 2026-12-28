@@ -12,19 +12,28 @@ import (
 
 // sessionFor returns the live session of one device.
 func (a *App) sessionFor(key string) (*device.Session, error) {
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
+	sess, _, err := a.entryFor(key)
 
+	return sess, err
+}
+
+// entryFor returns the live session and identity of one device, read under
+// the lock that unplugging writes them under.
+func (a *App) entryFor(key string) (*device.Session, domain.DeviceIdentity, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	e := a.devices[key]
 	if e == nil || e.sess == nil {
-		return nil, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
+		return nil, domain.DeviceIdentity{}, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
 	}
 
-	return e.sess, nil
+	return e.sess, e.identity, nil
 }
 
 // Refresh republishes the control and format snapshots for one device
-// (used when the UI selects a device that connected earlier).
+// (used when the UI selects a device that connected earlier). Like
+// RefreshControls it blocks: call it from a goroutine.
 func (a *App) Refresh(key string) {
 	a.refreshSnapshots(key)
 }
@@ -56,14 +65,15 @@ func (a *App) ApplyFormat(key string, cfg domain.CaptureConfig) (domain.CaptureC
 
 	mut.Finish(nil)
 
+	// Refresh even after a failure: the transaction may have got part way.
+	a.refreshSnapshots(key)
+
 	switch {
 	case out.Status == profile.StepFailed:
 		return effective, errors.New(out.Reason)
 	case out.Attempted && out.Status == profile.StepSkipped:
 		return effective, fmt.Errorf("%w: %s", domain.ErrBusy, out.Reason)
 	}
-
-	a.refreshSnapshots(key)
 
 	return effective, nil
 }

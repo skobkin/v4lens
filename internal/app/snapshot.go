@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -10,15 +11,44 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
+// RefreshControls republishes the control snapshot of one device. It blocks
+// on device I/O and on any running mutation: call it from a goroutine, never
+// from a UI callback.
+func (a *App) RefreshControls(key string) {
+	a.refresh(key, false)
+}
+
 // refreshSnapshots publishes the control and format snapshots for one
 // device. Each part is published when it could be read, whatever happened
 // to the other one.
 func (a *App) refreshSnapshots(key string) {
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
+	a.refresh(key, true)
+}
 
-	if e == nil || e.sess == nil {
+// refreshLock returns the lock that keeps one device's snapshots in the
+// order they were read. It outlives reconnects.
+func (a *App) refreshLock(key string) *sync.Mutex {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	l, ok := a.refreshLocks[key]
+	if !ok {
+		l = &sync.Mutex{}
+		a.refreshLocks[key] = l
+	}
+
+	return l
+}
+
+// refresh reads and publishes under the device's refresh lock. It must not
+// be called while owning a session mutation: the reads wait for it.
+func (a *App) refresh(key string, withFormat bool) {
+	lock := a.refreshLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	sess, err := a.sessionFor(key)
+	if err != nil {
 		return
 	}
 
@@ -30,9 +60,12 @@ func (a *App) refreshSnapshots(key string) {
 		controlsErr, fmtError error
 	)
 
-	err := e.sess.Do(ctx, func(h device.Handle) error {
+	err = sess.Do(ctx, func(h device.Handle) error {
 		controls, controlsErr = a.readControlsSnapshot(ctx, h, key)
-		format, fmtError = a.readFormatSnapshot(ctx, h, key)
+
+		if withFormat {
+			format, fmtError = a.readFormatSnapshot(ctx, h, key)
+		}
 
 		return nil
 	})
@@ -40,10 +73,23 @@ func (a *App) refreshSnapshots(key string) {
 		controlsErr, fmtError = err, err
 	}
 
+	// Publishing under mu orders the snapshots before the DevicesChanged of
+	// an unplug; a session that is gone publishes nothing.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if e := a.devices[key]; e == nil || e.sess != sess {
+		return
+	}
+
 	if controlsErr != nil {
 		a.log.Warn("control snapshot failed", "device", key, "err", controlsErr)
 	} else {
 		a.bus.Publish(controls)
+	}
+
+	if !withFormat {
+		return
 	}
 
 	if fmtError != nil {

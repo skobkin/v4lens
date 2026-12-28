@@ -93,6 +93,10 @@ type App struct {
 	// then mu.
 	pubMu sync.Mutex
 
+	// refreshLocks holds one lock per device key (see refresh). Lock order:
+	// a refresh lock, then the session, then mu, then the bus.
+	refreshLocks map[string]*sync.Mutex
+
 	mu      sync.Mutex
 	devices map[string]*devEntry
 	notify  map[string]time.Time
@@ -152,6 +156,7 @@ func New(opts Options) (*App, error) {
 		prefs:          prefs,
 		applier:        profile.NewApplier(opts.Log),
 		devices:        map[string]*devEntry{},
+		refreshLocks:   map[string]*sync.Mutex{},
 		notify:         map[string]time.Time{},
 		notifyCooldown: DefaultNotifyCooldown,
 		nudge:          make(chan struct{}, 1),
@@ -227,8 +232,8 @@ func (a *App) Stop() {
 
 	for key, e := range a.devices {
 		if e.sess != nil {
-			_ = e.sess.Handle().Close()
 			e.sess.Stop()
+			_ = e.sess.Handle().Close()
 		}
 
 		e.sess = nil
@@ -312,8 +317,9 @@ func (a *App) deviceDisappeared(key string) {
 		return
 	}
 
-	_ = e.sess.Handle().Close()
+	// Stop first, so no further op starts on the handle being closed.
 	e.sess.Stop()
+	_ = e.sess.Handle().Close()
 	e.sess = nil
 	e.connected = false
 	a.mu.Unlock()
@@ -514,15 +520,12 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 		return profile.ApplyResult{}, err
 	}
 
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
-
-	if e == nil || e.sess == nil {
-		return profile.ApplyResult{}, fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
+	sess, err := a.sessionFor(key)
+	if err != nil {
+		return profile.ApplyResult{}, err
 	}
 
-	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
+	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
 
 	a.noteCaptureOutcome(key, res.Capture)
 
@@ -544,11 +547,8 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
-
-	if e == nil || e.sess == nil {
+	sess, err := a.sessionFor(key)
+	if err != nil {
 		return
 	}
 
@@ -559,7 +559,7 @@ func (a *App) applyDefaultProfile(key, cause string) {
 		return
 	}
 
-	res := a.applier.Apply(context.Background(), e.sess, key, p, a.opts.StreamOwner)
+	res := a.applier.Apply(context.Background(), sess, key, p, a.opts.StreamOwner)
 
 	a.noteCaptureOutcome(key, res.Capture)
 
@@ -602,12 +602,9 @@ func (a *App) notifyAllowed(key string) bool {
 // (UI_UX_SPEC: Save stores read-back state, never unconfirmed intent).
 // Only the profile-managed control set is persisted.
 func (a *App) SaveProfile(key, name string) error {
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
-
-	if e == nil || e.sess == nil {
-		return fmt.Errorf("%w: %s", domain.ErrDisconnected, key)
+	sess, identity, err := a.entryFor(key)
+	if err != nil {
+		return err
 	}
 
 	ctx := context.Background()
@@ -619,7 +616,7 @@ func (a *App) SaveProfile(key, name string) error {
 		settings []profile.ControlSetting
 	)
 
-	err := e.sess.Do(ctx, func(h device.Handle) error {
+	err = sess.Do(ctx, func(h device.Handle) error {
 		cfg, err := h.ActiveCaptureConfig(ctx)
 
 		switch {
@@ -665,7 +662,7 @@ func (a *App) SaveProfile(key, name string) error {
 
 	p := &profile.Profile{
 		Name:     name,
-		Match:    matchOf(e.identity),
+		Match:    matchOf(identity),
 		Capture:  capture,
 		Controls: settings,
 	}
