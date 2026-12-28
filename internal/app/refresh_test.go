@@ -170,7 +170,10 @@ func TestUnplugDuringWrite(t *testing.T) {
 	}
 
 	close(release)
-	await(t, running, "running write")
+
+	if err := await(t, running, "running write"); err != nil {
+		t.Fatalf("running write: %v", err)
+	}
 
 	if _, err := a.ActiveCapture(context.Background(), testKey); !errors.Is(err, domain.ErrDisconnected) {
 		t.Fatalf("after unplug: %v", err)
