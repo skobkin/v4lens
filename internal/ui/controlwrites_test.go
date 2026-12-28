@@ -22,7 +22,7 @@ func TestControlCallbacksDoNotWaitForTheDevice(t *testing.T) {
 		defer close(done)
 
 		drag(r.slider(idBright), 60)
-		r.check(idWBAuto).SetChecked(false)
+		r.wbAuto().SetChecked(false)
 	}()
 
 	select {

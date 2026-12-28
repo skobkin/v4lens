@@ -1061,9 +1061,10 @@ func (m *MainWindow) unsettledWrites() int {
 }
 
 // afterWrites runs fn once the writes made so far have reached the device, so
-// that fn reads their outcome. It does nothing after a device switch.
+// that fn reads their outcome. It does nothing if the device or the profile
+// was switched meanwhile.
 func (m *MainWindow) afterWrites(fn func()) {
-	c := m.coalescer
+	c, name := m.coalescer, m.profileName
 	if m.unsettledWrites() == 0 {
 		fn()
 
@@ -1079,7 +1080,7 @@ func (m *MainWindow) afterWrites(fn func()) {
 		}
 
 		m.dispatch(func() {
-			if c == m.coalescer {
+			if c == m.coalescer && name == m.profileName {
 				fn()
 			}
 		})

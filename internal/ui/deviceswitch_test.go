@@ -53,8 +53,8 @@ func TestControlsOfTheOldDeviceCannotWrite(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
 	r.until("A is shown", func() bool { return r.m.selected == r.keyOf(0) })
 
-	entry, slider := r.entry(idBright), r.slider(idBright)
-	check := r.check(idWBAuto)
+	entry, slider := r.brightEntry(), r.slider(idBright)
+	check := r.wbAuto()
 
 	r.focus(entry)
 	entry.SetText("99")

@@ -9,7 +9,7 @@ import (
 
 func TestEntryCommitsOnFocusLoss(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))
-	entry := r.entry(idBright)
+	entry := r.brightEntry()
 
 	r.focus(entry)
 	entry.SetText("64")
@@ -32,7 +32,7 @@ func TestEntryCommitsOnFocusLoss(t *testing.T) {
 
 func TestAbandonedEditShowsTheCurrentValue(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))
-	entry := r.entry(idBright)
+	entry := r.brightEntry()
 
 	r.focus(entry)
 	entry.SetText("abc")
@@ -68,7 +68,7 @@ func TestAbandonedEditShowsTheCurrentValue(t *testing.T) {
 
 func TestDisabledEntryDoesNotCommit(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))
-	entry := r.entry(idBright)
+	entry := r.brightEntry()
 
 	r.focus(entry)
 	entry.SetText("64")

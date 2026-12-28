@@ -233,10 +233,7 @@ func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
 	}
 
 	if r.editor != nil {
-		r.editor.Disable()
-		if !disabled {
-			r.editor.Enable()
-		}
+		setEnabled(r.editor, !disabled)
 	}
 }
 

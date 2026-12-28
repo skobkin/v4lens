@@ -9,10 +9,10 @@ import (
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
 
-func (r *controlRig) entry(id uint32) *commitEntry {
+func (r *controlRig) brightEntry() *commitEntry {
 	r.t.Helper()
 
-	return find[*commitEntry](r.renderer(id).Object())
+	return find[*commitEntry](r.renderer(idBright).Object())
 }
 
 // focus puts the keyboard into a field of the Image tab.
@@ -95,7 +95,7 @@ func TestDependentControlUnlocksWithoutARebuild(t *testing.T) {
 		t.Fatal("temperature must start disabled")
 	}
 
-	r.check(idWBAuto).SetChecked(false)
+	r.wbAuto().SetChecked(false)
 	r.until("temperature unlocks", func() bool { return !slider.Disabled() })
 
 	if r.renderer(idWBTemp) != temp {
@@ -116,7 +116,7 @@ func TestDragSurvivesARefreshCausedByAnotherControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.check(idWBAuto).SetChecked(false)
+	r.wbAuto().SetChecked(false)
 	r.until("the refresh lands", func() bool { return !r.slider(idWBTemp).Disabled() })
 
 	if r.slider(idBright) != s || s.Value != 70 {
@@ -134,12 +134,12 @@ func TestDragSurvivesARefreshCausedByAnotherControl(t *testing.T) {
 
 func TestRefreshLeavesTypedTextAlone(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))
-	entry := r.entry(idBright)
+	entry := r.brightEntry()
 
 	r.focus(entry)
 	entry.SetText("6")
 
-	r.check(idWBAuto).SetChecked(false)
+	r.wbAuto().SetChecked(false)
 	r.until("the refresh lands", func() bool { return !r.slider(idWBTemp).Disabled() })
 
 	if entry.Text != "6" || r.m.win.Canvas().Focused() != entry {

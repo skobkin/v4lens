@@ -277,8 +277,8 @@ func (r *controlRig) slider(id uint32) *widget.Slider {
 	return find[*widget.Slider](x.Object())
 }
 
-func (r *controlRig) check(id uint32) *widget.Check {
-	return find[*widget.Check](r.renderer(id).Object())
+func (r *controlRig) wbAuto() *widget.Check {
+	return find[*widget.Check](r.renderer(idWBAuto).Object())
 }
 
 // drag moves a slider the way a finished drag does.
