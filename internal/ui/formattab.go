@@ -161,6 +161,7 @@ func (t *FormatTab) ClearWithMessage(message string) {
 	t.gen++
 	t.epoch++
 	t.unavailable = false
+	t.fpsEntry = nil
 	t.empty.SetText(message)
 	t.box.Objects = []fyne.CanvasObject{t.empty}
 	t.box.Refresh()

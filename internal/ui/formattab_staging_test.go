@@ -708,3 +708,20 @@ func TestMainWindowFormatApplyDropsPendingWrites(t *testing.T) {
 
 	f.q.expect()
 }
+
+func TestFormatTabClearDropsTypedRate(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: rangedRates()})
+	r.tab.win = test.NewWindow(r.tab.Object())
+	r.q.expect()
+
+	r.tab.win.Canvas().Focus(r.tab.fpsEntry)
+	r.tab.fpsEntry.SetText("2")
+
+	r.tab.ClearWithMessage("Loading…")
+	r.tab.SetSnapshot(oneInput, twoFormats, activeUYVY())
+	r.q.expect()
+
+	if got := r.tab.fpsEntry.Text; got != "60" {
+		t.Fatalf("field = %q after Clear", got)
+	}
+}
