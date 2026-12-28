@@ -61,3 +61,21 @@ func TestFailedWriteAndRefreshRestoreTheKnownValue(t *testing.T) {
 	drag(s, 90)
 	r.until("the slider returns", func() bool { return s.Value == 50 })
 }
+
+func TestReadFailureMessageGoesWhenThePartIsReadAgain(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+
+	for name, errs := range map[string][2]error{"controls": {errRead, nil}, "capture format": {nil, errRead}} {
+		r.cams[0].failReads(errs[0], errs[1])
+
+		go r.a.Refresh(r.m.selected)
+
+		want := "Could not read the " + name
+		r.until("the failure is in the footer", func() bool { return footerHas(r, want) })
+		r.cams[0].failReads(nil, nil)
+
+		go r.a.Refresh(r.m.selected)
+
+		r.until("the message is gone", func() bool { return !footerHas(r, want) })
+	}
+}

@@ -66,3 +66,33 @@ func TestMissingValuesShowADash(t *testing.T) {
 	p.Update(descs, nil, func(uint32) bool { return false }, func(uint32) bool { return false })
 	assertDashes()
 }
+
+func TestPanelUpdateToleratesAWriteFinishingUnderIt(t *testing.T) {
+	newTestEnv(t)
+
+	descs := []domain.ControlDescriptor{{ID: 1, Name: "Gain", Type: domain.TypeInteger, Max: 10, Step: 1}}
+	p := NewControlPanel(Hooks{})
+	p.SetContent(descs, map[uint32]domain.ControlValue{1: {ID: 1, Int: 8}}, false)
+
+	// The write is unsettled when first asked about, and newer than the
+	// values from then on.
+	asked := false
+	unsettled := func(uint32) bool {
+		was := asked
+		asked = true
+
+		return !was
+	}
+	older := func(uint32) bool {
+		was := asked
+		asked = true
+
+		return was
+	}
+
+	p.Update(descs, map[uint32]domain.ControlValue{1: {ID: 1, Int: 3}}, unsettled, older)
+
+	if got := find[*widget.Slider](p.Renderer(1).Object()).Value; got != 8 {
+		t.Fatalf("slider = %v, want the written 8", got)
+	}
+}

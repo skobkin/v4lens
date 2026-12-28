@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,27 @@ type controlRig struct {
 	q     chan func()
 	sys   string
 	cams  []*rigCam
+	// log holds the app layer's log.
+	log *syncBuffer
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.String()
 }
 
 // rigCam is one fake camera whose writes can be held back.
@@ -61,17 +83,23 @@ type rigCam struct {
 	volatileInactive bool
 	// enumErr and formatErr fail the two halves of a snapshot.
 	enumErr, formatErr error
+	// refused is a brightness the driver rejects.
+	refused int64
 }
 
 func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
 	c.mu.Lock()
-	gate := c.gate
+	gate, refused := c.gate, c.refused
 	c.started = append(c.started, id)
 	c.written = append(c.written, v)
 	c.mu.Unlock()
 
 	if gate != nil {
 		<-gate
+	}
+
+	if id == idBright && refused != 0 && v.Int == refused {
+		return domain.WriteResult{}, errInjected
 	}
 
 	return c.Backend.WriteControl(ctx, id, v)
@@ -256,7 +284,7 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 
 	fa := test.NewApp()
 	root := t.TempDir()
-	r := &controlRig{t: t, q: make(chan func(), 4096), sys: filepath.Join(root, "class")}
+	r := &controlRig{t: t, q: make(chan func(), 4096), sys: filepath.Join(root, "class"), log: &syncBuffer{}}
 
 	must := func(err error) {
 		t.Helper()
@@ -294,6 +322,7 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 		Config:       cfg,
 		Profiles:     r.store,
 		ScanInterval: 10 * time.Millisecond,
+		Log:          slog.New(slog.NewTextHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		OpenBackend: func(id domain.DeviceIdentity) (device.Handle, error) {
 			return nodes[id.CaptureEndpoint().Node], nil
 		},

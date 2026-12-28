@@ -110,3 +110,31 @@ func TestRangeChangeKeepsWritesOfUnchangedControls(t *testing.T) {
 		t.Fatalf("writes made for the old range = %d", n)
 	}
 }
+
+func TestRebuiltRowShowsItsPendingWrite(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	release := r.cams[0].hold(t)
+
+	drag(r.slider(idBright), 60)
+	r.until("the write starts", func() bool { return r.cams[0].writes(idBright) == 1 })
+	drag(r.slider(idBright), 80)
+	r.wbAuto().SetChecked(false)
+
+	old := r.renderer(idBright)
+	r.m.onEvent(r.changed(idWBTemp, func(d *domain.ControlDescriptor) { d.Max = 7000 }))
+
+	if r.renderer(idBright) == old {
+		t.Fatal("expected a rebuild")
+	}
+
+	if got := r.slider(idBright).Value; got != 80 || r.wbAuto().Checked {
+		t.Fatalf("rebuilt rows show %v / %v, not the pending writes", got, r.wbAuto().Checked)
+	}
+
+	if got := r.m.snap.Values[idBright].Int; got == 80 {
+		t.Fatal("the recorded device value must not claim the pending write")
+	}
+
+	release()
+	r.settle()
+}

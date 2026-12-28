@@ -574,8 +574,8 @@ func (m *MainWindow) updateActions() {
 
 // showPending explains, in every tab that has no snapshot yet, why.
 func (m *MainWindow) showPending() {
-	controls := m.pendingMessage(m.ctrlErr, "controls")
-	format := m.pendingMessage(m.fmtErr, "capture format")
+	controls := m.pendingMessage(m.ctrlErr, controlsPart)
+	format := m.pendingMessage(m.fmtErr, formatPart)
 
 	if errors.Is(m.fmtErr, domain.ErrUnsupported) && m.isConnected(m.selected) {
 		format = "This device does not report a capture format."
@@ -619,19 +619,19 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 		return
 	}
 
-	shown, part := m.snap != nil, "controls"
+	shown, part := m.snap != nil, controlsPart
 
 	switch ev.Part {
 	case app.SnapshotControls:
 		m.ctrlErr = ev.Err
 	case app.SnapshotFormat:
 		m.fmtErr = ev.Err
-		shown, part = m.fmtSnap != nil, "capture format"
+		shown, part = m.fmtSnap != nil, formatPart
 	}
 
 	// What is already shown stays, and the failure is only worth a message.
 	if shown {
-		m.lastMsg = fmt.Sprintf("Could not read the %s: %v", part, ev.Err)
+		m.lastMsg = readFailure(part, ev.Err)
 		m.updateFooter()
 
 		// No read-back will correct a widget left ahead of the device.
@@ -643,6 +643,26 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 	}
 
 	m.showPending()
+}
+
+// The parts of a snapshot, as messages name them.
+const (
+	controlsPart = "controls"
+	formatPart   = "capture format"
+)
+
+func readFailure(part string, err error) string {
+	return fmt.Sprintf("Could not read the %s: %v", part, err)
+}
+
+// readAgain forgets the failure of a part that now reads, and its note in the
+// footer.
+func (m *MainWindow) readAgain(failure *error, part string) {
+	if *failure != nil && m.lastMsg == readFailure(part, *failure) {
+		m.lastMsg = ""
+	}
+
+	*failure = nil
 }
 
 // updateStatusDot renders the device status as dot color + truthful text
@@ -834,7 +854,7 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 	}
 
 	m.snap = &ev
-	m.ctrlErr = nil
+	m.readAgain(&m.ctrlErr, controlsPart)
 
 	switch {
 	case previous != nil && sameLayout(previous.Descriptors, ev.Descriptors):
@@ -847,6 +867,7 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 		}
 
 		m.rebuildPanels()
+		m.showWaitingWrites()
 	}
 
 	m.updateFooter()
@@ -892,7 +913,7 @@ func (m *MainWindow) onFormatSnapshot(ev app.FormatSnapshot) {
 	}
 
 	m.fmtSnap = &ev
-	m.fmtErr = nil
+	m.readAgain(&m.fmtErr, formatPart)
 	m.format.SetSnapshot(ev.Inputs, ev.Formats, ev.Active)
 
 	m.updateFooter()
@@ -1034,14 +1055,18 @@ func (m *MainWindow) onWriteResult(from *viewmodel.Coalescer, id uint32, wr doma
 		return
 	}
 
-	if wr.Effective != nil {
+	// Unsettled is asked first: a write finishing right after is then caught
+	// by its number. A result older than the last write says nothing about the
+	// device any more.
+	unsettled := from.Unsettled(id)
+	if wr.Effective != nil && from.LastWrite(id) <= wr.Seq {
 		if m.snap != nil {
 			m.snap.Values[id] = *wr.Effective
 		}
 
 		for _, p := range m.panels() {
 			if r := p.Renderer(id); r != nil {
-				r.Update(wr.Effective, from.Unsettled(id))
+				r.Update(wr.Effective, unsettled)
 			}
 		}
 	}
@@ -1110,6 +1135,27 @@ func (m *MainWindow) resetCoalescer() {
 	if m.coalescer != nil {
 		m.coalescer.Reset()
 		m.updateFooter()
+	}
+}
+
+// showWaitingWrites puts the values still on their way into rebuilt rows; the
+// snapshot they were built from predates them.
+func (m *MainWindow) showWaitingWrites() {
+	if m.coalescer == nil {
+		return
+	}
+
+	for _, d := range m.snap.Descriptors {
+		v, ok := m.coalescer.Waiting(d.ID)
+		if !ok || d.Type == domain.TypeButton {
+			continue
+		}
+
+		for _, p := range m.panels() {
+			if r := p.Renderer(d.ID); r != nil {
+				r.SetValue(v)
+			}
+		}
 	}
 }
 

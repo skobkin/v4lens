@@ -382,6 +382,28 @@ func (c *Coalescer) LastWrite(id uint32) uint64 {
 	return c.lastWrite[id]
 }
 
+// Waiting returns the newest value of id that has yet to reach the device.
+func (c *Coalescer) Waiting(id uint32) (domain.ControlValue, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if o, ok := c.offers[id]; ok {
+		return o.v, true
+	}
+
+	for _, w := range slices.Backward(c.queue) {
+		if w.id == id {
+			return w.v, true
+		}
+	}
+
+	if c.active != nil && c.active.gen == c.gen && c.active.id == id {
+		return c.active.v, true
+	}
+
+	return domain.ControlValue{}, false
+}
+
 // Drop discards the waiting writes of the controls match selects, leaving the
 // others and a running write alone.
 func (c *Coalescer) Drop(match func(id uint32) bool) {

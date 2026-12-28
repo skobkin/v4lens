@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,10 @@ func TestLayoutActionTakesTheExclusivePathEveryTime(t *testing.T) {
 
 	if n := r.cams[0].writes(idSwitch); n != 3 {
 		t.Fatalf("writes = %d, want one per press", n)
+	}
+
+	granted := strings.Count(r.log.String(), "name=write-modify-layout")
+	if granted != 3 {
+		t.Fatalf("exclusive mutations = %d, want one per press", granted)
 	}
 }

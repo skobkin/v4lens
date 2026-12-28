@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+
+	"git.skobk.in/skobkin/v4lens/internal/ui/viewmodel"
 )
 
 func TestReadMadeBeforeALaterWriteDoesNotTakeItBack(t *testing.T) {
@@ -99,5 +101,66 @@ func TestBurstOfCommitsRefreshesOnce(t *testing.T) {
 
 	if n := r.cams[0].enumerations() - before; n != 1 {
 		t.Fatalf("refreshes = %d, want 1", n)
+	}
+}
+
+// twoQueuedResults makes two writes of the brightness, to 51 and 52, and
+// returns once both results wait for the UI.
+func twoQueuedResults(t *testing.T, r *controlRig) {
+	t.Helper()
+
+	cam, s := r.cams[0], r.slider(idBright)
+	r.drain(2 * viewmodel.RefreshDebounce)
+
+	release := cam.hold(t)
+
+	s.TypedKey(&fyne.KeyEvent{Name: fyne.KeyRight})
+	r.until("the first write starts", func() bool { return cam.writes(idBright) == 1 })
+	s.TypedKey(&fyne.KeyEvent{Name: fyne.KeyRight})
+	release()
+
+	// Nothing runs the queue meanwhile.
+	deadline := time.Now().Add(3 * time.Second)
+	for r.m.unsettledWrites() != 0 || len(r.q) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("the results did not queue up")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestLateResultDoesNotTakeBackALaterWrite(t *testing.T) {
+	r := newControlRig(t, rigCamera("A"))
+	s := r.slider(idBright)
+	twoQueuedResults(t, r)
+
+	(<-r.q)()
+
+	if s.Value != 52 || r.m.snap.Values[idBright].Int == 51 {
+		t.Fatalf("slider %v, snapshot %d after the first result", s.Value, r.m.snap.Values[idBright].Int)
+	}
+
+	s.TypedKey(&fyne.KeyEvent{Name: fyne.KeyRight})
+	r.until("the third step is written", func() bool { return r.cams[0].value(idBright) == 53 })
+	r.settle()
+
+	if s.Value != 53 {
+		t.Fatalf("slider = %v", s.Value)
+	}
+}
+
+// A later write that failed leaves the earlier one as the device's value.
+func TestResultBeforeAFailedWriteStands(t *testing.T) {
+	r := newControlRig(t, rigCamera("A"))
+	r.cams[0].refused = 52
+	s := r.slider(idBright)
+	twoQueuedResults(t, r)
+
+	(<-r.q)()
+	(<-r.q)()
+
+	if s.Value != 51 || r.m.snap.Values[idBright].Int != 51 || !footerHas(r, "Write failed") {
+		t.Fatalf("slider %v, snapshot %d, footer %q", s.Value, r.m.snap.Values[idBright].Int, r.m.footerMsg.Text)
 	}
 }

@@ -72,7 +72,14 @@ func (p *ControlPanel) Update(
 ) {
 	for _, d := range descs {
 		r, ok := p.renderers[d.ID]
-		if !ok || older(d.ID) {
+		if !ok {
+			continue
+		}
+
+		// Asked first: a write finishing right after is then seen as newer
+		// than the values.
+		busy := unsettled(d.ID)
+		if older(d.ID) {
 			continue
 		}
 
@@ -82,7 +89,7 @@ func (p *ControlPanel) Update(
 			v = &val
 		}
 
-		r.Update(v, unsettled(d.ID))
+		r.Update(v, busy)
 	}
 
 	p.descs = descs

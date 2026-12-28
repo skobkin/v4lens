@@ -153,3 +153,35 @@ func TestCoalescerStopCancelsTheOwedRefresh(t *testing.T) {
 		t.Fatal("refreshed after Stop")
 	}
 }
+
+func TestCoalescerPressLayoutUsesItsWriteFunc(t *testing.T) {
+	var ordinary, layout, full atomic.Int32
+
+	write := func(n *atomic.Int32) WriteFunc {
+		return func(context.Context, uint32, domain.ControlValue) (domain.WriteResult, error) {
+			n.Add(1)
+
+			return domain.WriteResult{}, nil
+		}
+	}
+	c := NewCoalescer(write(&ordinary), nil, time.Hour, nil)
+	c.OnIdle(func(f bool) {
+		if f {
+			full.Add(1)
+		}
+	})
+
+	defer c.Stop()
+
+	for range 2 {
+		if err := c.PressLayout(1, intValue(1, 0), write(&layout)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitFor(t, func() bool { return full.Load() == 1 })
+
+	if layout.Load() != 2 || ordinary.Load() != 0 {
+		t.Fatalf("layout writes = %d, ordinary = %d", layout.Load(), ordinary.Load())
+	}
+}
