@@ -59,6 +59,8 @@ type rigCam struct {
 	// volatileInactive reports inactive controls as volatile too, as a
 	// driver with an automatic mode does.
 	volatileInactive bool
+	// enumErr and formatErr fail the two halves of a snapshot.
+	enumErr, formatErr error
 }
 
 func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
@@ -102,8 +104,12 @@ func (c *rigCam) ReadControls(ctx context.Context, ids []uint32) ([]domain.Contr
 func (c *rigCam) EnumerateControls(ctx context.Context) ([]domain.ControlDescriptor, error) {
 	c.mu.Lock()
 	c.enums++
-	volatile := c.volatileInactive
+	volatile, enumErr := c.volatileInactive, c.enumErr
 	c.mu.Unlock()
+
+	if enumErr != nil {
+		return nil, enumErr
+	}
 
 	descs, err := c.Backend.EnumerateControls(ctx)
 
@@ -122,6 +128,25 @@ func (c *rigCam) enumerations() int {
 	defer c.mu.Unlock()
 
 	return c.enums
+}
+
+func (c *rigCam) ActiveCaptureConfig(ctx context.Context) (domain.CaptureConfig, error) {
+	c.mu.Lock()
+	err := c.formatErr
+	c.mu.Unlock()
+
+	if err != nil {
+		return domain.CaptureConfig{}, err
+	}
+
+	return c.Backend.ActiveCaptureConfig(ctx)
+}
+
+func (c *rigCam) failReads(enumErr, formatErr error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.enumErr, c.formatErr = enumErr, formatErr
 }
 
 // holdRead blocks the next read of the brightness, after the value was taken.

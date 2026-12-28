@@ -87,7 +87,9 @@ func TestFailedSnapshotIsShown(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))
 
 	r.m.selectDevice(r.m.selected)
-	r.m.onEvent(app.SnapshotFailed{Key: r.m.selected, Err: errors.New("ioctl broke")})
+	for _, part := range []app.SnapshotPart{app.SnapshotControls, app.SnapshotFormat} {
+		r.m.onEvent(app.SnapshotFailed{Key: r.m.selected, Part: part, Err: errors.New("ioctl broke")})
+	}
 
 	for _, got := range []string{panelText(r.m.imageP), r.m.format.empty.Text} {
 		if !contains(got, "ioctl broke") || !contains(got, "Select it again") {

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -102,9 +103,10 @@ type MainWindow struct {
 	coalescer   *viewmodel.Coalescer
 	// connected is the selected device's presence at the last update.
 	connected bool
-	// loadErr is why the selected device's snapshot could not be read.
-	loadErr error
-	lastMsg string
+	// ctrlErr and fmtErr are why the parts of the selected device's snapshot
+	// could not be read.
+	ctrlErr, fmtErr error
+	lastMsg         string
 }
 
 // NewMainWindow builds the window (not yet subscribed to events). dirs
@@ -506,7 +508,7 @@ func (m *MainWindow) selectDevice(key string) {
 	m.snap = nil
 	m.fmtSnap = nil
 	m.lastMsg = ""
-	m.loadErr = nil
+	m.ctrlErr, m.fmtErr = nil, nil
 
 	// Nothing of the previous device may stay usable.
 	m.connected = key != "" && m.isConnected(key)
@@ -541,7 +543,7 @@ func (m *MainWindow) updateConnection() {
 		// Nothing queued may hit the device when it returns.
 		m.resetCoalescer()
 	case !m.connected && connected:
-		m.loadErr = nil
+		m.ctrlErr, m.fmtErr = nil, nil
 	}
 
 	m.connected = connected
@@ -565,27 +567,36 @@ func (m *MainWindow) updateActions() {
 
 // showPending explains, in every tab that has no snapshot yet, why.
 func (m *MainWindow) showPending() {
-	var message string
+	controls := m.pendingMessage(m.ctrlErr, "controls")
+	format := m.pendingMessage(m.fmtErr, "capture format")
 
-	switch {
-	case m.selected == "":
-		message = "No device selected."
-	case !m.isConnected(m.selected):
-		message = "Disconnected"
-	case m.loadErr != nil:
-		message = fmt.Sprintf("Could not read the device: %v\nSelect it again or reconnect it to retry.", m.loadErr)
-	default:
-		message = "Loading…"
+	if errors.Is(m.fmtErr, domain.ErrUnsupported) && m.isConnected(m.selected) {
+		format = "This device does not report a capture format."
 	}
 
 	if m.snap == nil {
 		for _, p := range m.panels() {
-			p.ShowMessage(message)
+			p.ShowMessage(controls)
 		}
 	}
 
 	if m.fmtSnap == nil {
-		m.format.ClearWithMessage(message)
+		m.format.ClearWithMessage(format)
+	}
+}
+
+// pendingMessage explains the absence of one part of the snapshot, given the
+// error reading it.
+func (m *MainWindow) pendingMessage(err error, part string) string {
+	switch {
+	case m.selected == "":
+		return "No device selected."
+	case !m.isConnected(m.selected):
+		return "Disconnected"
+	case err != nil:
+		return fmt.Sprintf("Could not read the %s: %v\nSelect it again or reconnect it to retry.", part, err)
+	default:
+		return "Loading…"
 	}
 }
 
@@ -601,12 +612,27 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 		return
 	}
 
-	m.loadErr = ev.Err
+	shown, part := m.snap != nil, "controls"
 
-	// With controls already up, the failure is only worth a message.
-	if m.snap != nil {
-		m.lastMsg = fmt.Sprintf("Could not read the device: %v", ev.Err)
+	switch ev.Part {
+	case app.SnapshotControls:
+		m.ctrlErr = ev.Err
+	case app.SnapshotFormat:
+		m.fmtErr = ev.Err
+		shown, part = m.fmtSnap != nil, "capture format"
+	}
+
+	// What is already shown stays, and the failure is only worth a message.
+	if shown {
+		m.lastMsg = fmt.Sprintf("Could not read the %s: %v", part, ev.Err)
 		m.updateFooter()
+
+		// No read-back will correct a widget left ahead of the device.
+		if ev.Part == app.SnapshotControls {
+			for _, p := range m.panels() {
+				p.Update(m.snap.Descriptors, m.snap.Values, m.isUnsettled, func(uint32) bool { return false })
+			}
+		}
 	}
 
 	m.showPending()
@@ -801,7 +827,7 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 	}
 
 	m.snap = &ev
-	m.loadErr = nil
+	m.ctrlErr = nil
 
 	switch {
 	case previous != nil && sameLayout(previous.Descriptors, ev.Descriptors):
@@ -859,6 +885,7 @@ func (m *MainWindow) onFormatSnapshot(ev app.FormatSnapshot) {
 	}
 
 	m.fmtSnap = &ev
+	m.fmtErr = nil
 	m.format.SetSnapshot(ev.Inputs, ev.Formats, ev.Active)
 
 	m.updateFooter()
