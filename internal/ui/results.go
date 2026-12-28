@@ -36,11 +36,9 @@ func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
 		message = m.displayName(ev.Key) + ": " + message
 	}
 
-	switch {
-	case m.windowHidden && !selected:
-	case res.Status != profile.StatusFull:
+	if res.Status != profile.StatusFull {
 		m.setError(message)
-	default:
+	} else {
 		// The pick dropped the message before it; an error on show now is news.
 		m.setBackground(message)
 	}

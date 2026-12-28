@@ -272,3 +272,25 @@ func TestAReportedErrorNamesAnotherCamera(t *testing.T) {
 		t.Fatalf("footer %q for the selected camera", got)
 	}
 }
+
+// With notifications off or cooling down, the footer is the only trace of a
+// failed automatic apply.
+func TestAProblemOfAnotherCameraWhileHiddenReachesTheFooter(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	sent := notifications(r.m)
+	r.m.onClose()
+
+	failed := failedResult()
+	failed.Key = r.keyOf(1)
+	r.m.onEvent(app.ApplyFinished{Key: failed.Key, Result: failed, Automatic: true})
+
+	if len(*sent) != 0 || dialogs(r.m) != 0 {
+		t.Fatalf("%d notifications, %d dialogs", len(*sent), dialogs(r.m))
+	}
+
+	r.m.showMainWindow()
+
+	if !footerHas(r, "Cam B: ") || !footerHas(r, "no longer exists") {
+		t.Fatalf("footer = %q", r.m.footerMsg.Text)
+	}
+}
