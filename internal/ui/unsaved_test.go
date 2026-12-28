@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -145,4 +146,29 @@ func TestSaveStoresNothingWhenTheCameraDoesNotAnswer(t *testing.T) {
 	// The place given up does not hold back what follows.
 	r.m.saveBtn.OnTapped()
 	r.until("saved", func() bool { return r.storedBrightness("P1") == 90 })
+}
+
+// Save must not pass the old value off as the change the camera refused.
+func TestSaveStoresNothingWhenTheCameraRefusesTheLastEdit(t *testing.T) {
+	r := pickedP1(t)
+	failingCamera(r)
+	release := r.cams[0].hold(t)
+	drag(r.slider(idBright), 70)
+	r.until("the write is in the driver", func() bool { return r.lastWritten(idBright) == 70 })
+	r.m.saveBtn.OnTapped()
+	release()
+	r.until("the user is told", func() bool { return dialogs(r.m) > 0 })
+	r.settle()
+
+	if text := overlayText(r.m); !strings.Contains(text, `Not saved "P1": the last change failed`) {
+		t.Fatalf("dialog %q", text)
+	}
+
+	if footerHas(r, "Saved") {
+		t.Fatalf("footer %q", r.m.footerMsg.Text)
+	}
+
+	// The refusal is known now: a new Save stores what the camera has.
+	r.m.saveBtn.OnTapped()
+	r.until("saved", func() bool { return footerHas(r, `Saved "P1"`) })
 }

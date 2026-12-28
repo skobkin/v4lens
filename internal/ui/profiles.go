@@ -132,8 +132,11 @@ func (p *profileActions) notSaved(key, name string, err error) {
 
 	why = "the last change did not reach the camera, because " + why
 
-	// The write is still under way: it may yet arrive.
-	if !errors.Is(err, viewmodel.ErrDropped) {
+	switch {
+	case errors.Is(err, viewmodel.ErrWriteFailed):
+		why = err.Error()
+	case !errors.Is(err, viewmodel.ErrDropped):
+		// The write is still under way: it may yet arrive.
 		why = "the camera did not answer in time"
 	}
 

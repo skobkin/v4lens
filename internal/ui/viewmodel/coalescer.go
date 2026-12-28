@@ -3,6 +3,7 @@ package viewmodel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -36,6 +37,17 @@ var ErrPressQueueFull = errors.New("too many presses are waiting for the device"
 // ErrDropped is returned by Flush when a write it waited for was discarded
 // before it reached the device.
 var ErrDropped = errors.New("a waiting write was discarded")
+
+// ErrWriteFailed is wrapped by the error Flush returns when the last write of
+// a control it waited for failed.
+var ErrWriteFailed = errors.New("the last change failed")
+
+// writeFailure is a failed write no later write of the control made up for.
+type writeFailure struct {
+	// n numbers the failures.
+	n   uint64
+	err error
+}
 
 // queuedWrite is one write waiting for, or held by, the worker.
 type queuedWrite struct {
@@ -74,6 +86,10 @@ type Coalescer struct {
 	active *queuedWrite
 	// drops counts the times waiting writes were discarded.
 	drops uint64
+	// failures counts the failed writes, presses aside; failed holds those
+	// still standing, per control.
+	failures uint64
+	failed   map[uint32]writeFailure
 	// gen is bumped by Reset and Stop; ctx covers the current generation.
 	gen     uint64
 	ctx     context.Context //nolint:containedctx // canceled and replaced by Reset
@@ -109,6 +125,7 @@ func NewCoalescer(write WriteFunc, onWrite ResultFunc, period time.Duration, clo
 		clock:     clock,
 		offers:    map[uint32]*offer{},
 		lastWrite: map[uint32]uint64{},
+		failed:    map[uint32]writeFailure{},
 		wake:      make(chan struct{}, 1),
 		changed:   make(chan struct{}),
 	}
@@ -308,6 +325,7 @@ func (c *Coalescer) step() bool {
 	// write is never taken for newer than it.
 	if err == nil {
 		c.lastWrite[w.id] = wr.Seq
+		delete(c.failed, w.id)
 	}
 
 	c.active = nil
@@ -317,6 +335,11 @@ func (c *Coalescer) step() bool {
 	// Flush looks, the next write may be running.
 	if !current && err != nil {
 		c.drops++
+	}
+
+	if current && err != nil && !w.press {
+		c.failures++
+		c.failed[w.id] = writeFailure{n: c.failures, err: err}
 	}
 
 	c.changedLocked()
@@ -495,7 +518,8 @@ func (c *Coalescer) UnsettledCount() int {
 }
 
 // Flush waits until every write is done, ctx is done, or one of them is
-// discarded (ErrDropped).
+// discarded (ErrDropped). It returns ErrWriteFailed when a control's last write
+// failed meanwhile.
 func (c *Coalescer) Flush(ctx context.Context) error {
 	return c.Flusher()(ctx)
 }
@@ -506,7 +530,7 @@ func (c *Coalescer) Flusher() func(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	drops := c.drops
+	drops, failures := c.drops, c.failures
 
 	var running *queuedWrite
 	if c.active != nil && c.active.gen == c.gen {
@@ -526,13 +550,22 @@ func (c *Coalescer) Flusher() func(ctx context.Context) error {
 			dropped := c.drops != drops
 			settled := !held && !c.busyLocked()
 			changed := c.changed
+
+			var failure error
+
+			for _, f := range c.failed {
+				if f.n > failures {
+					failure = fmt.Errorf("%w: %w", ErrWriteFailed, f.err)
+				}
+			}
+
 			c.mu.Unlock()
 
 			switch {
 			case dropped:
 				return ErrDropped
 			case settled:
-				return nil
+				return failure
 			}
 
 			select {

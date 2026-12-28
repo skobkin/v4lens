@@ -295,7 +295,10 @@ func TestCoalescerIdleRefreshesDoNotQueue(t *testing.T) {
 
 	for i := range 10 {
 		c.Commit(1, intValue(1, int64(i)))
-		flush(t, c)
+
+		if err := c.Flush(context.Background()); !errors.Is(err, ErrWriteFailed) {
+			t.Fatalf("flush: %v", err)
+		}
 	}
 
 	close(gate)
@@ -407,5 +410,36 @@ func TestFlushSeesALostWriteOvertakenByAnother(t *testing.T) {
 
 	if missed > 0 {
 		t.Fatalf("Flush did not report the lost write %d times of 50", missed)
+	}
+}
+
+func TestFlushReportsAFailedLastWrite(t *testing.T) {
+	refused := errors.New("refused")
+	gate := make(chan struct{})
+	c := NewCoalescer(func(_ context.Context, _ uint32, v domain.ControlValue) (domain.WriteResult, error) {
+		<-gate
+
+		if v.Int < 0 {
+			return domain.WriteResult{}, refused
+		}
+
+		return domain.WriteResult{}, nil
+	}, nil, time.Hour, nil)
+	defer c.Stop()
+
+	c.Commit(1, intValue(1, -1))
+	c.Commit(2, intValue(2, 1))
+
+	failing := c.Flusher()
+
+	close(gate)
+
+	if err := failing(context.Background()); !errors.Is(err, ErrWriteFailed) || !errors.Is(err, refused) {
+		t.Fatalf("a failed write: %v", err)
+	}
+
+	// An earlier failure is not reported again.
+	if err := c.Flush(context.Background()); err != nil {
+		t.Fatalf("nothing pending: %v", err)
 	}
 }
