@@ -56,13 +56,13 @@ func TestMissingValuesShowADash(t *testing.T) {
 	p.Update(descs, map[uint32]domain.ControlValue{
 		1: {ID: 1, Int: 3}, 2: domain.NewBoolValue(2, true), 3: {ID: 3, Type: domain.TypeMenu},
 		4: domain.NewStringValue(4, "hi"), 5: {ID: 5, Int: 7},
-	}, func(uint32) bool { return false })
+	}, func(uint32) bool { return false }, func(uint32) bool { return false })
 
 	if entry(1).Text != "3" || check.Partial || !check.Checked || check.Text != "" || sel.Selected != "Off" ||
 		entry(4).Text != "hi" {
 		t.Fatalf("values not shown: %q %v %q %q", entry(1).Text, check.Checked, sel.Selected, entry(4).Text)
 	}
 
-	p.Update(descs, nil, func(uint32) bool { return false })
+	p.Update(descs, nil, func(uint32) bool { return false }, func(uint32) bool { return false })
 	assertDashes()
 }

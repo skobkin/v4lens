@@ -50,11 +50,7 @@ func TestWritesMarkTheProfileModifiedAndSaveClearsIt(t *testing.T) {
 	}
 
 	drag(r.slider(idBright), 77)
-	r.settle()
-
-	if got := r.m.profileState.Text; !contains(got, "1 difference(s)") {
-		t.Fatalf("state after the edit = %q", got)
-	}
+	r.until("the state shows the edit", func() bool { return contains(r.m.profileState.Text, "1 difference(s)") })
 
 	r.m.saveBtn.OnTapped()
 	r.until("the save shows", func() bool { return r.m.profileState.Text == "Profile matches device" })

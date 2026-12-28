@@ -56,11 +56,9 @@ func TestDragDoesNotLeaveWritesInFlight(t *testing.T) {
 	}
 
 	s.OnChangeEnded(60)
-	r.settle()
-
-	if footerHas(r, "in flight") || r.cams[0].value(idBright) != 60 {
-		t.Fatalf("footer = %q, device = %d", r.m.footerMsg.Text, r.cams[0].value(idBright))
-	}
+	r.until("the footer is done with the write", func() bool {
+		return !footerHas(r, "in flight") && r.cams[0].value(idBright) == 60
+	})
 }
 
 func TestEveryButtonPressIsWritten(t *testing.T) {

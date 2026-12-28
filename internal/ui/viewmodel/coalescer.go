@@ -3,6 +3,7 @@ package viewmodel
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -21,6 +22,10 @@ type ResultFunc func(id uint32, wr domain.WriteResult, err error)
 
 // DefaultCoalescePeriod is the slider-write throttle (~1 write / 200 ms).
 const DefaultCoalescePeriod = 200 * time.Millisecond
+
+// RefreshDebounce is how long the device must be left unwritten before the
+// refresh owed for earlier writes runs.
+const RefreshDebounce = 150 * time.Millisecond
 
 // PressQueueSize bounds the button presses waiting for the device.
 const PressQueueSize = 32
@@ -50,7 +55,8 @@ type offer struct {
 // goes out as soon as the worker is free. Either way only the newest value of
 // a control waits, while presses are all kept (up to PressQueueSize). Reset
 // and Stop cancel the running write and drop the rest. Once everything is
-// written after a commit, the OnIdle function is run.
+// written after a commit and nothing new arrives for RefreshDebounce, the
+// OnIdle function is run.
 type Coalescer struct {
 	write   WriteFunc
 	onWrite ResultFunc
@@ -68,8 +74,12 @@ type Coalescer struct {
 	cancel  context.CancelFunc
 	stopped bool
 
-	// A refresh is owed (needIdle, needFull) or running (idling).
+	// A refresh is owed (needIdle, needFull) or running (idling). quiet is
+	// the debounce period in progress; any new work abandons it.
 	needIdle, needFull, idling bool
+	quiet                      *int
+	// lastWrite is the sequence number of the latest write of each control.
+	lastWrite map[uint32]uint64
 
 	wake chan struct{}
 	// changed is closed and replaced whenever the worker finished something.
@@ -87,13 +97,14 @@ func NewCoalescer(write WriteFunc, onWrite ResultFunc, period time.Duration, clo
 	}
 
 	c := &Coalescer{
-		write:   write,
-		onWrite: onWrite,
-		period:  period,
-		clock:   clock,
-		offers:  map[uint32]*offer{},
-		wake:    make(chan struct{}, 1),
-		changed: make(chan struct{}),
+		write:     write,
+		onWrite:   onWrite,
+		period:    period,
+		clock:     clock,
+		offers:    map[uint32]*offer{},
+		lastWrite: map[uint32]uint64{},
+		wake:      make(chan struct{}, 1),
+		changed:   make(chan struct{}),
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 
@@ -102,8 +113,8 @@ func NewCoalescer(write WriteFunc, onWrite ResultFunc, period time.Duration, clo
 	return c
 }
 
-// OnIdle sets the function run, on its own goroutine, when nothing is left to
-// write after a commit. full means a layout-changing control was written.
+// OnIdle sets the function run, on its own goroutine, when nothing has been
+// left to write for RefreshDebounce after a commit. full means a layout-changing control was written.
 // Runs never overlap; commits made during one lead to a single further run.
 // Set it before the first write.
 func (c *Coalescer) OnIdle(fn func(full bool)) {
@@ -122,6 +133,8 @@ func (c *Coalescer) Offer(id uint32, v domain.ControlValue) {
 	if c.stopped {
 		return
 	}
+
+	c.quiet = nil
 
 	if o, ok := c.offers[id]; ok {
 		o.v = v
@@ -181,6 +194,15 @@ func (c *Coalescer) commit(w queuedWrite, full bool) {
 
 // Press queues one action; presses are never merged.
 func (c *Coalescer) Press(id uint32, v domain.ControlValue) error {
+	return c.press(queuedWrite{id: id, v: v, write: c.write, press: true}, false)
+}
+
+// PressLayout is Press for a layout-changing control, written by write.
+func (c *Coalescer) PressLayout(id uint32, v domain.ControlValue, write WriteFunc) error {
+	return c.press(queuedWrite{id: id, v: v, write: write, press: true}, true)
+}
+
+func (c *Coalescer) press(w queuedWrite, full bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -190,8 +212,8 @@ func (c *Coalescer) Press(id uint32, v domain.ControlValue) error {
 
 	waiting := 0
 
-	for _, w := range c.queue {
-		if w.press {
+	for _, q := range c.queue {
+		if q.press {
 			waiting++
 		}
 	}
@@ -200,9 +222,10 @@ func (c *Coalescer) Press(id uint32, v domain.ControlValue) error {
 		return ErrPressQueueFull
 	}
 
-	delete(c.offers, id)
+	delete(c.offers, w.id)
 	c.needIdle = true
-	c.enqueueLocked(queuedWrite{id: id, v: v, write: c.write, press: true})
+	c.needFull = c.needFull || full
+	c.enqueueLocked(w)
 
 	return nil
 }
@@ -215,6 +238,7 @@ func (c *Coalescer) enqueueLocked(w queuedWrite) {
 	}
 
 	c.queue = append(c.queue, w)
+	c.quiet = nil
 	c.wakeLocked()
 }
 
@@ -274,10 +298,19 @@ func (c *Coalescer) step() bool {
 	wr, err := w.write(ctx, w.id, w.v)
 
 	c.mu.Lock()
+	// Recorded together with settling, so that a snapshot older than the
+	// write is never taken for newer than it.
+	if err == nil {
+		c.lastWrite[w.id] = wr.Seq
+	}
+
 	c.active = nil
+	c.quiet = nil
 	current := w.gen == c.gen
 	c.mu.Unlock()
 
+	// A Reset may still come before the result is used. The write did land
+	// before the apply behind that Reset, whose snapshot follows.
 	if current && c.onWrite != nil {
 		c.onWrite(w.id, wr, err)
 	}
@@ -285,24 +318,88 @@ func (c *Coalescer) step() bool {
 	return true
 }
 
-// startIdleLocked runs the owed OnIdle once nothing is left to write.
+// startIdleLocked starts the quiet period before an owed OnIdle once nothing
+// is left to write.
 func (c *Coalescer) startIdleLocked() {
-	if !c.needIdle || c.idling || len(c.offers) > 0 || c.onIdle == nil {
+	if !c.needIdle || c.idling || c.quiet != nil || c.onIdle == nil || c.busyLocked() {
+		return
+	}
+
+	q := new(int)
+	c.quiet = q
+
+	go c.awaitQuiet(c.ctx, q, c.clock.After(RefreshDebounce))
+}
+
+func (c *Coalescer) awaitQuiet(ctx context.Context, q *int, timer <-chan time.Time) {
+	select {
+	case <-timer:
+	case <-ctx.Done():
+		return
+	}
+
+	c.mu.Lock()
+
+	// Work that arrived meanwhile starts a new period when it is done.
+	if c.quiet != q || c.stopped {
+		c.mu.Unlock()
+
 		return
 	}
 
 	full, fn := c.needFull, c.onIdle
-	c.needIdle, c.needFull, c.idling = false, false, true
+	c.needIdle, c.needFull, c.idling, c.quiet = false, false, true, nil
+	c.mu.Unlock()
 
-	go func() {
-		fn(full)
+	fn(full)
 
-		c.mu.Lock()
-		defer c.mu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-		c.idling = false
-		c.wakeLocked()
-	}()
+	c.idling = false
+	c.wakeLocked()
+}
+
+// busyLocked reports writes waiting or being executed for this generation.
+func (c *Coalescer) busyLocked() bool {
+	return len(c.queue) > 0 || len(c.offers) > 0 || (c.active != nil && c.active.gen == c.gen)
+}
+
+// Idle reports that nothing is left to write and no refresh is owed or
+// running.
+func (c *Coalescer) Idle() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return !c.busyLocked() && !c.needIdle && !c.idling
+}
+
+// LastWrite returns the sequence number of the latest successful write of id.
+func (c *Coalescer) LastWrite(id uint32) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.lastWrite[id]
+}
+
+// Drop discards the waiting writes of the controls match selects, leaving the
+// others and a running write alone.
+func (c *Coalescer) Drop(match func(id uint32) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	before := len(c.queue) + len(c.offers)
+	c.queue = slices.DeleteFunc(c.queue, func(w queuedWrite) bool { return match(w.id) })
+	maps.DeleteFunc(c.offers, func(id uint32, _ *offer) bool { return match(id) })
+
+	if len(c.queue)+len(c.offers) == before {
+		return
+	}
+
+	c.needIdle = true
+	c.quiet = nil
+	c.changedLocked()
+	c.wakeLocked()
 }
 
 // Pending reports whether a write for id is waiting for the device.
@@ -365,8 +462,7 @@ func (c *Coalescer) UnsettledCount() int {
 func (c *Coalescer) Flush(ctx context.Context) error {
 	for {
 		c.mu.Lock()
-		settled := len(c.queue) == 0 && len(c.offers) == 0 &&
-			(c.active == nil || c.active.gen != c.gen)
+		settled := !c.busyLocked()
 		changed := c.changed
 		c.mu.Unlock()
 
@@ -394,7 +490,7 @@ func (c *Coalescer) Reset() {
 		return
 	}
 
-	if len(c.queue) > 0 || len(c.offers) > 0 || (c.active != nil && c.active.gen == c.gen) {
+	if c.busyLocked() {
 		c.needIdle = true
 	}
 
@@ -420,6 +516,7 @@ func (c *Coalescer) Stop() {
 
 func (c *Coalescer) dropLocked() {
 	c.gen++
+	c.quiet = nil
 	c.cancel()
 	c.queue = nil
 	c.offers = map[uint32]*offer{}

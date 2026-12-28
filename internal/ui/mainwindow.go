@@ -779,13 +779,34 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 	}
 
 	previous := m.snap
+
+	// A read made before a later write must not take that write back: keep
+	// what is known for the control and leave its widget alone.
+	older := func(id uint32) bool {
+		return m.coalescer != nil && m.coalescer.LastWrite(id) > ev.Seq
+	}
+
+	for _, d := range ev.Descriptors {
+		if !older(d.ID) {
+			continue
+		}
+
+		delete(ev.Values, d.ID)
+
+		if previous != nil {
+			if v, ok := previous.Values[d.ID]; ok {
+				ev.Values[d.ID] = v
+			}
+		}
+	}
+
 	m.snap = &ev
 	m.loadErr = nil
 
 	switch {
 	case previous != nil && sameLayout(previous.Descriptors, ev.Descriptors):
 		for _, p := range m.panels() {
-			p.Update(ev.Descriptors, ev.Values, m.isUnsettled)
+			p.Update(ev.Descriptors, ev.Values, m.isUnsettled, older)
 		}
 	default:
 		// Writes made for the old layout may not fit the new one.

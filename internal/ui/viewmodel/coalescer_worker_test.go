@@ -263,7 +263,7 @@ func TestCoalescerIdleRefreshesOnceAfterCommits(t *testing.T) {
 		t.Fatal("no refresh after the layout write")
 	}
 
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(2 * RefreshDebounce)
 
 	if n := len(refreshes); n != 0 {
 		t.Fatalf("%d extra refreshes", n)
@@ -300,7 +300,7 @@ func TestCoalescerIdleRefreshesDoNotQueue(t *testing.T) {
 
 	close(gate)
 	waitFor(t, func() bool { return total.Load() == 2 })
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(2 * RefreshDebounce)
 
 	if total.Load() != 2 {
 		t.Fatalf("refreshes = %d, want 2", total.Load())

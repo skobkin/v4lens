@@ -50,12 +50,19 @@ type rigCam struct {
 	mu      sync.Mutex
 	gate    chan struct{}
 	started []uint32
+	written []domain.ControlValue
+	// readGate holds a read of the brightness after it was made, readHeld
+	// being closed once one waits there; readDelay slows every read.
+	readGate, readHeld chan struct{}
+	readDelay          time.Duration
+	enums              int
 }
 
 func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
 	c.mu.Lock()
 	gate := c.gate
 	c.started = append(c.started, id)
+	c.written = append(c.written, v)
 	c.mu.Unlock()
 
 	if gate != nil {
@@ -63,6 +70,66 @@ func (c *rigCam) WriteControl(ctx context.Context, id uint32, v domain.ControlVa
 	}
 
 	return c.Backend.WriteControl(ctx, id, v)
+}
+
+func (c *rigCam) ReadControls(ctx context.Context, ids []uint32) ([]domain.ControlValue, error) {
+	values, err := c.Backend.ReadControls(ctx, ids)
+
+	c.mu.Lock()
+	gate, held, delay := c.readGate, c.readHeld, c.readDelay
+
+	if gate != nil && slices.Contains(ids, idBright) {
+		c.readGate = nil
+	} else {
+		gate = nil
+	}
+
+	c.mu.Unlock()
+
+	time.Sleep(delay)
+
+	if gate != nil {
+		close(held)
+		<-gate
+	}
+
+	return values, err
+}
+
+func (c *rigCam) EnumerateControls(ctx context.Context) ([]domain.ControlDescriptor, error) {
+	c.mu.Lock()
+	c.enums++
+	c.mu.Unlock()
+
+	return c.Backend.EnumerateControls(ctx)
+}
+
+func (c *rigCam) enumerations() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.enums
+}
+
+// holdRead blocks the next read of the brightness, after the value was taken.
+func (c *rigCam) holdRead(t *testing.T) (held <-chan struct{}, release func()) {
+	gate, reached := make(chan struct{}), make(chan struct{})
+
+	c.mu.Lock()
+	c.readGate, c.readHeld = gate, reached
+	c.mu.Unlock()
+
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+
+	return reached, release
+}
+
+func (c *rigCam) setReadDelay(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.readDelay = d
 }
 
 // hold blocks writes until the returned function is called.
@@ -244,11 +311,32 @@ func (r *controlRig) drain(d time.Duration) {
 	}
 }
 
-// settle waits until no control write is outstanding and its effects landed.
+// settle waits until the control writes and the refresh they owe are done,
+// then lets the results arrive. Assert what must have happened with until.
 func (r *controlRig) settle() {
 	r.t.Helper()
-	r.until("writes settle", func() bool { return r.m.unsettledWrites() == 0 })
+	r.until("writes settle", func() bool {
+		return r.m.coalescer == nil || r.m.coalescer.Idle()
+	})
 	r.drain(50 * time.Millisecond)
+}
+
+// watch runs queued UI work until cond holds, checking after each piece.
+func (r *controlRig) watch(what string, check func(), cond func() bool) {
+	r.t.Helper()
+
+	deadline := time.After(3 * time.Second)
+
+	for !cond() {
+		select {
+		case fn := <-r.q:
+			fn()
+			check()
+		case <-time.After(time.Millisecond):
+		case <-deadline:
+			r.t.Fatalf("timed out waiting until %s", what)
+		}
+	}
 }
 
 // keyOf returns the device key of the i-th rig camera (they are sorted by key).

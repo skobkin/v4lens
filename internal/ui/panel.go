@@ -62,15 +62,16 @@ func (p *ControlPanel) Renderer(id uint32) ControlRenderer {
 }
 
 // Update refreshes the values and state of the shown controls in place;
-// unsettled names the controls whose widgets must keep what they show.
+// unsettled names the controls whose widgets must keep what they show, older
+// those whose values here are out of date.
 func (p *ControlPanel) Update(
 	descs []domain.ControlDescriptor,
 	values map[uint32]domain.ControlValue,
-	unsettled func(id uint32) bool,
+	unsettled, older func(id uint32) bool,
 ) {
 	for _, d := range descs {
 		r, ok := p.renderers[d.ID]
-		if !ok {
+		if !ok || older(d.ID) {
 			continue
 		}
 
