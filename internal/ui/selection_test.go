@@ -212,7 +212,7 @@ func TestOldNameOfADefaultShowsAsListed(t *testing.T) {
 		}
 
 		data = bytes.Replace(data, []byte("name: foo"), []byte("name: -foo."), 1)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // test file
 			t.Fatal(err)
 		}
 

@@ -83,12 +83,12 @@ func (m *MainWindow) showAccess() {
 	m.empty.object.Hide()
 	m.tabs.Show()
 
-	switch n := len(m.inaccessible); {
-	case n == 0:
+	switch n := len(m.inaccessible); n {
+	case 0:
 		m.accessHint.Hide()
 
 		return
-	case n == 1:
+	case 1:
 		m.accessHint.SetText("1 camera cannot be opened")
 	default:
 		m.accessHint.SetText(fmt.Sprintf("%d cameras cannot be opened", n))
