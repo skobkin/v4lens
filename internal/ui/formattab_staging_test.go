@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
+	"git.skobk.in/skobkin/v4lens/internal/ui/viewmodel"
 )
 
 func size(w, h uint32) domain.FrameSize {
@@ -665,4 +667,44 @@ func TestFormatTabRefreshKeepsRateBeingTyped(t *testing.T) {
 	if r.tab.win.Canvas().Focused() != r.tab.fpsEntry {
 		t.Fatal("the refresh took the field away")
 	}
+}
+
+// The wired hook drops pending control writes before the apply begins.
+func TestMainWindowFormatApplyDropsPendingWrites(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	m.selected = fixtureKey
+
+	const id = 0x00980900
+
+	m.coalescer = viewmodel.NewCoalescer(
+		func(context.Context, uint32, domain.ControlValue) (domain.WriteResult, error) {
+			return domain.WriteResult{}, nil
+		}, nil, time.Hour, nil)
+
+	pending := make(chan bool, 1)
+	m.format.Apply = func(_ string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+		pending <- m.coalescer.Pending(id)
+
+		return cfg, nil
+	}
+
+	m.format.SetSnapshot(oneInput, twoFormats, activeUYVY())
+	f.q.expect() // rate query of the fixture's device
+	m.format.formatSel.SetSelected("MJPG")
+	f.q.expect()
+
+	m.controlHooks().Offer(id, domain.ControlValue{ID: id, Int: 3})
+
+	if !m.coalescer.Pending(id) {
+		t.Fatal("no write pending")
+	}
+
+	m.format.applyBtn.OnTapped()
+
+	if <-pending {
+		t.Fatal("the apply started with a write still pending")
+	}
+
+	f.q.expect()
 }
