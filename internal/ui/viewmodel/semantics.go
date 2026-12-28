@@ -66,6 +66,9 @@ var curated = map[uint32]semanticEntry{
 	0x0098090d: {tab: TabAdvanced, group: GroupWhiteBalance, order: 20}, // Do white balance
 	0x0098091a: {tab: TabAdvanced, group: GroupWhiteBalance, order: 30}, // White balance temperature
 
+	0x00980912: {tab: TabImage, group: GroupExposure, order: 40}, // Automatic gain
+	0x00980913: {tab: TabImage, group: GroupExposure, order: 50}, // Gain
+
 	// Camera class: exposure + focus.
 	0x009a0901: {tab: TabImage, group: GroupExposure, order: 10}, // Auto exposure (mode menu)
 	0x009a0902: {tab: TabImage, group: GroupExposure, order: 20}, // Exposure time, absolute
@@ -81,6 +84,8 @@ var curated = map[uint32]semanticEntry{
 	0x009a0907: {tab: TabPTZ, group: GroupPTZ, order: 40}, // Tilt, reset
 	0x009a0908: {tab: TabPTZ, group: GroupPTZ, order: 50}, // Pan, absolute
 	0x009a0909: {tab: TabPTZ, group: GroupPTZ, order: 60}, // Tilt, absolute
+	0x009a0920: {tab: TabPTZ, group: GroupPTZ, order: 62}, // Pan, speed
+	0x009a0921: {tab: TabPTZ, group: GroupPTZ, order: 64}, // Tilt, speed
 	0x009a090d: {tab: TabPTZ, group: GroupPTZ, order: 70}, // Zoom, absolute
 	0x009a090e: {tab: TabPTZ, group: GroupPTZ, order: 80}, // Zoom, relative
 	0x009a090f: {tab: TabPTZ, group: GroupPTZ, order: 90}, // Zoom, continuous

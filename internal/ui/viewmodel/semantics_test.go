@@ -26,6 +26,10 @@ func TestClassifyCuratedControls(t *testing.T) {
 		{0x009a0908, TabPTZ, GroupPTZ},               // Pan absolute
 		{0x009a0909, TabPTZ, GroupPTZ},               // Tilt absolute
 		{0x009a090d, TabPTZ, GroupPTZ},               // Zoom absolute
+		{0x009a0920, TabPTZ, GroupPTZ},               // Pan speed
+		{0x009a0921, TabPTZ, GroupPTZ},               // Tilt speed
+		{0x00980912, TabImage, GroupExposure},        // Automatic gain
+		{0x00980913, TabImage, GroupExposure},        // Gain
 	}
 
 	for _, tc := range cases {

@@ -401,10 +401,9 @@ func TestControlPanelGroupsAndRegisters(t *testing.T) {
 		}
 	}
 
-	// Advanced grouping keeps driver order within class groups and class
-	// groups in first-appearance order; the curated white balance control
-	// keeps its own titled group instead of the driver class name:
-	// User Controls, White Balance, Camera Controls, UVC Vendor. The bold
+	// Advanced grouping keeps the curated white balance control in its own
+	// titled group, first; the class groups follow in first-appearance order:
+	// White Balance, User Controls, Camera Controls, UVC Vendor. The bold
 	// titles now live inside the group cards, so walk descends into them.
 	var titles []string
 
@@ -414,7 +413,7 @@ func TestControlPanelGroupsAndRegisters(t *testing.T) {
 		}
 	})
 
-	want := []string{"User Controls", "White Balance", "Camera Controls", "UVC Vendor"}
+	want := []string{"White Balance", "User Controls", "Camera Controls", "UVC Vendor"}
 
 	if len(titles) != len(want) {
 		t.Fatalf("group titles = %v, want %v", titles, want)

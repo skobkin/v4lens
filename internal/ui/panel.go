@@ -1,6 +1,10 @@
 package ui
 
 import (
+	"cmp"
+	"math"
+	"slices"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
@@ -192,9 +196,10 @@ type controlGroup struct {
 	descs []domain.ControlDescriptor
 }
 
-// groupControls buckets descriptors into titled groups. Advanced mode
-// groups by control class in driver order; curated tabs group by the
-// curated table's group order.
+// groupControls buckets descriptors into titled groups. Curated tabs order
+// the groups by the curated table; Advanced puts its curated groups first and
+// the rest by control class in driver order. Within a group the curated
+// controls come first in their curated order, then the others in driver order.
 func groupControls(descs []domain.ControlDescriptor, advanced bool) []controlGroup {
 	type bucket struct {
 		title string
@@ -220,47 +225,50 @@ func groupControls(descs []domain.ControlDescriptor, advanced bool) []controlGro
 	}
 
 	for _, d := range descs {
-		if advanced {
-			// Unlisted controls group by driver control class in
-			// first-appearance (driver) order. Curated controls routed here
-			// (white balance) keep their semantic group title instead, so
-			// the gating toggle and the gated control stay together.
-			group := d.ClassName
-
-			if sem := viewmodel.Classify(d); sem.Curated && sem.Tab == viewmodel.TabAdvanced {
-				group = sem.Group
-			} else if group == "" {
-				group = sem.Group
-			}
-
-			b := bucketFor(group, len(buckets))
-			b.descs = append(b.descs, d)
-
-			continue
-		}
-
 		sem := viewmodel.Classify(d)
 
-		// Safety: a control classified out of this tab still shows, in the
-		// fallback group, never dropped.
-		b := bucketFor(sem.Group, groupOrderOf(sem.Group))
+		// A control classified out of this tab still shows, never dropped.
+		title, order := sem.Group, groupOrderOf(sem.Group)
+
+		if advanced {
+			// Curated controls routed here (white balance) keep their
+			// semantic group, so the gating toggle and the gated control
+			// stay together.
+			if sem.Curated && sem.Tab == viewmodel.TabAdvanced {
+				order = 0
+			} else {
+				title, order = d.ClassName, len(descs)+len(buckets)
+
+				if title == "" {
+					title = sem.Group
+				}
+			}
+		}
+
+		b := bucketFor(title, order)
 		b.descs = append(b.descs, d)
 	}
 
-	// Stable sort buckets by declared order (Advanced keeps driver order).
-	for i := 1; i < len(buckets); i++ {
-		for j := i; j > 0 && buckets[j].order < buckets[j-1].order; j-- {
-			buckets[j], buckets[j-1] = buckets[j-1], buckets[j]
-		}
-	}
+	slices.SortStableFunc(buckets, func(x, y *bucket) int { return cmp.Compare(x.order, y.order) })
 
 	out := make([]controlGroup, 0, len(buckets))
 
 	for _, b := range buckets {
+		slices.SortStableFunc(b.descs, func(x, y domain.ControlDescriptor) int {
+			return cmp.Compare(controlOrderOf(x), controlOrderOf(y))
+		})
 		out = append(out, controlGroup{title: b.title, descs: b.descs})
 	}
 
 	return out
+}
+
+func controlOrderOf(d domain.ControlDescriptor) int {
+	if sem := viewmodel.Classify(d); sem.Curated {
+		return sem.Order
+	}
+
+	return math.MaxInt
 }
 
 func groupOrderOf(group string) int {
