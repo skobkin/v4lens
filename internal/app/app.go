@@ -806,8 +806,18 @@ func (a *App) SaveProfile(key, name string) (unread []string, err error) {
 		Controls: settings,
 	}
 
+	// Asked before writing: the write replaces the stored name that an old
+	// spelling of the default is matched against.
+	wasDefault := a.isDefault(key, name)
+
 	if err := a.opts.Profiles.Save(key, p); err != nil {
 		return nil, err
+	}
+
+	if wasDefault && a.DefaultProfile(key) != name {
+		if err := a.SetDefaultProfile(key, name); err != nil {
+			return unread, err
+		}
 	}
 
 	a.log.Info("profile saved", "device", key, "profile", name)

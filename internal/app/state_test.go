@@ -133,6 +133,18 @@ func TestDeleteAndRenameFollowARawNameDefault(t *testing.T) {
 		}
 	})
 
+	t.Run("save", func(t *testing.T) {
+		a := setup(t)
+
+		if _, err := a.SaveProfile(testKey, "foo"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := a.DefaultProfile(testKey); got != "foo" || !a.ProfileExists(testKey, got) {
+			t.Fatalf("default = %q", got)
+		}
+	})
+
 	t.Run("rename", func(t *testing.T) {
 		a := setup(t)
 
