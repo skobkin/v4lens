@@ -5,11 +5,15 @@
 package fakebackend
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -155,6 +159,8 @@ func (b *Backend) EnumerateControls(_ context.Context) ([]domain.ControlDescript
 		out = append(out, b.describe(spec))
 	}
 
+	slices.SortFunc(out, func(x, y domain.ControlDescriptor) int { return cmp.Compare(x.ID, y.ID) })
+
 	return out, nil
 }
 
@@ -213,6 +219,10 @@ func (b *Backend) ReadControls(_ context.Context, ids []uint32) ([]domain.Contro
 		spec, ok := b.controls[id]
 		if !ok {
 			return nil, fmt.Errorf("fake: unknown control 0x%08x", id)
+		}
+
+		if spec.Type == domain.TypeButton || spec.Flags.Has(domain.FlagWriteOnly) {
+			return nil, fmt.Errorf("fake: read control 0x%08x: %w", id, unix.EACCES)
 		}
 
 		out = append(out, b.valueOf(spec))

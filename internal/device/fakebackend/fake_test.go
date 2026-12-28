@@ -3,8 +3,11 @@ package fakebackend
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -316,5 +319,39 @@ func TestStreamFramesAreOwnedCopies(t *testing.T) {
 
 	if len(last.Data) == 0 {
 		t.Fatal("no frames collected")
+	}
+}
+
+func TestReadRefusesWriteOnlyControls(t *testing.T) {
+	b := New(Options{Controls: []ControlSpec{
+		{ID: 1, Type: domain.TypeButton, Flags: domain.FlagWriteOnly},
+		{ID: 2, Type: domain.TypeInteger, Max: 10, Flags: domain.FlagWriteOnly},
+		{ID: 3, Type: domain.TypeInteger, Max: 10},
+	}})
+
+	for _, id := range []uint32{1, 2} {
+		if _, err := b.ReadControls(context.Background(), []uint32{id}); !errors.Is(err, unix.EACCES) {
+			t.Fatalf("control %d: err = %v, want EACCES", id, err)
+		}
+	}
+
+	if _, err := b.ReadControls(context.Background(), []uint32{3}); err != nil {
+		t.Fatalf("readable control: %v", err)
+	}
+}
+
+func TestControlsAreListedInIDOrder(t *testing.T) {
+	var specs []ControlSpec
+	for id := uint32(20); id > 0; id-- {
+		specs = append(specs, ControlSpec{ID: id, Type: domain.TypeInteger})
+	}
+
+	descs, err := New(Options{Controls: specs}).EnumerateControls(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.IsSortedFunc(descs, func(a, b domain.ControlDescriptor) int { return int(a.ID) - int(b.ID) }) {
+		t.Fatalf("unordered: %+v", descs)
 	}
 }

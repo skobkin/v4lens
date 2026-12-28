@@ -155,6 +155,13 @@ func (d ControlDescriptor) Editable() bool {
 	return !d.Flags.Has(FlagReadOnly)
 }
 
+// Readable reports whether a current value can be read: any simple scalar
+// state control, read-only ones included. Buttons and write-only controls
+// have no value to read.
+func (d ControlDescriptor) Readable() bool {
+	return d.Scalar() && d.SimpleType() && d.Type != TypeButton && !d.Flags.Has(FlagWriteOnly)
+}
+
 // Persistable reports whether Save/dirty tracking includes this control by
 // default: writable state controls only. READ_ONLY (no desired state),
 // BUTTON and EXECUTE_ON_WRITE (actions), WRITE_ONLY (no truthful read-back),

@@ -21,3 +21,22 @@ func TestDeviceStatusString(t *testing.T) {
 		}
 	}
 }
+
+func TestControlReadable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		d    ControlDescriptor
+		want bool
+	}{
+		"integer":     {ControlDescriptor{Type: TypeInteger}, true},
+		"read-only":   {ControlDescriptor{Type: TypeInteger, Flags: FlagReadOnly}, true},
+		"inactive":    {ControlDescriptor{Type: TypeInteger, CurFlags: FlagInactive}, true},
+		"write-only":  {ControlDescriptor{Type: TypeInteger, Flags: FlagWriteOnly}, false},
+		"button":      {ControlDescriptor{Type: TypeButton}, false},
+		"array":       {ControlDescriptor{Type: TypeU8, Elems: 4}, false},
+		"unsupported": {ControlDescriptor{Type: TypeUnsupported}, false},
+	} {
+		if got := tc.d.Readable(); got != tc.want {
+			t.Errorf("%s: Readable() = %v, want %v", name, got, tc.want)
+		}
+	}
+}

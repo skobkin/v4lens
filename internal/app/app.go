@@ -506,73 +506,6 @@ func (a *App) NudgeStatusMonitor() {
 	}
 }
 
-// refreshSnapshots publishes the control and format snapshots for one
-// device through the session (short ops).
-func (a *App) refreshSnapshots(key string) {
-	a.mu.Lock()
-	e := a.devices[key]
-	a.mu.Unlock()
-
-	if e == nil || e.sess == nil {
-		return
-	}
-
-	ctx := context.Background()
-
-	var descs []domain.ControlDescriptor
-	var values map[uint32]domain.ControlValue
-	var inputs []domain.InputInfo
-	var formats []domain.FormatDesc
-	var active domain.CaptureConfig
-
-	err := e.sess.Do(ctx, func(h device.Handle) error {
-		ds, err := h.EnumerateControls(ctx)
-		if err != nil {
-			return err
-		}
-
-		descs = ds
-		values = map[uint32]domain.ControlValue{}
-
-		ids := make([]uint32, 0, len(ds))
-
-		for _, d := range ds {
-			if d.Editable() {
-				ids = append(ids, d.ID)
-			}
-		}
-
-		vs, err := h.ReadControls(ctx, ids)
-		if err != nil {
-			return err
-		}
-
-		for _, v := range vs {
-			values[v.ID] = v
-		}
-
-		if inputs, err = h.ListInputs(ctx); err != nil {
-			return err
-		}
-
-		if formats, err = h.FormatSizes(ctx); err != nil {
-			return err
-		}
-
-		active, err = h.ActiveCaptureConfig(ctx)
-
-		return err
-	})
-	if err != nil {
-		a.log.Warn("snapshot failed", "device", key, "err", err)
-
-		return
-	}
-
-	a.bus.Publish(ControlsSnapshot{Key: key, Descriptors: descs, Values: values})
-	a.bus.Publish(FormatSnapshot{Key: key, Inputs: inputs, Formats: formats, Active: active})
-}
-
 // ApplyProfile applies one stored profile to its device in an exclusive
 // mutation and publishes ApplyFinished.
 func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
@@ -707,7 +640,7 @@ func (a *App) SaveProfile(key, name string) error {
 			}
 		}
 
-		values, err := h.ReadControls(ctx, ids)
+		values, err := a.readEach(ctx, h, key, ids)
 		if err != nil {
 			return err
 		}

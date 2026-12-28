@@ -40,6 +40,13 @@ type FormatSnapshot struct {
 	Active  domain.CaptureConfig
 }
 
+// SnapshotFailed reports that neither controls nor the capture format of a
+// device could be read.
+type SnapshotFailed struct {
+	Key string
+	Err error
+}
+
 // ApplyFinished reports the structured outcome of one profile apply.
 type ApplyFinished struct {
 	Key    string
@@ -66,6 +73,7 @@ func (DevicesChanged) eventMarker()      {}
 func (ControlsSnapshot) eventMarker()    {}
 func (FormatSnapshot) eventMarker()      {}
 func (ApplyFinished) eventMarker()       {}
+func (SnapshotFailed) eventMarker()      {}
 func (PreviewState) eventMarker()        {}
 func (PrefsChanged) eventMarker()        {}
 func (ActivationRequested) eventMarker() {}
