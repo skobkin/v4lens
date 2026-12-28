@@ -143,10 +143,11 @@ func TestUnplugDuringAWriteDisablesEverything(t *testing.T) {
 	}
 
 	release()
+	r.until("the footer is done with the writes", func() bool { return !footerHas(r, "in flight") })
 	r.drain(100 * time.Millisecond)
 
-	if footerHas(r, "in flight") || r.cams[0].writes(idBright) != 1 {
-		t.Fatalf("footer = %q, writes = %d", r.m.footerMsg.Text, r.cams[0].writes(idBright))
+	if n := r.cams[0].writes(idBright); n != 1 {
+		t.Fatalf("writes = %d, want only the one already running", n)
 	}
 
 	r.replug(0)

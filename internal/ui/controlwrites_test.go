@@ -2,6 +2,8 @@ package ui
 
 import (
 	"errors"
+	"maps"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -129,16 +131,10 @@ func TestSlowWriteAcrossDeviceSwitches(t *testing.T) {
 	}
 
 	release()
-	r.until("A is loaded again", func() bool { return r.m.snap != nil })
+	r.until("A shows the device's value again", func() bool {
+		return r.m.snap != nil && r.cams[0].value(idBright) == 60 && r.slider(idBright).Value == 60
+	})
 	r.drain(100 * time.Millisecond)
-
-	if got := r.cams[0].value(idBright); got != 60 {
-		t.Fatalf("device = %d, want 60", got)
-	}
-
-	if got := r.slider(idBright).Value; got != 60 {
-		t.Fatalf("slider = %v, want the device's 60", got)
-	}
 
 	if footerHas(r, "failed", "in flight") || r.cams[1].writes(idBright) != 0 {
 		t.Fatalf("footer = %q, writes to B = %d", r.m.footerMsg.Text, r.cams[1].writes(idBright))
@@ -174,5 +170,48 @@ func TestControlsKeepWorkingAfterHideAndReopen(t *testing.T) {
 
 	if got := r.cams[0].value(idBright); got != 80 {
 		t.Fatalf("device = %d after reopening, want 80", got)
+	}
+}
+
+func TestRefreshDoesNotOverwriteAnUnsettledValue(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	release := r.cams[0].hold(t)
+	s := r.slider(idBright)
+
+	drag(s, 80)
+	r.until("the write starts", func() bool { return r.cams[0].writes(idBright) == 1 })
+
+	// A read made while the write runs still has the old value.
+	snap := *r.m.snap
+	snap.Values = maps.Clone(snap.Values)
+	snap.Values[idBright] = domain.NewIntValue(idBright, domain.TypeInteger, 50)
+	snap.Seq = math.MaxUint64
+	r.m.onEvent(snap)
+
+	if s.Value != 80 || r.brightEntry().Text != "80" {
+		t.Fatalf("slider %v, field %q, want 80", s.Value, r.brightEntry().Text)
+	}
+
+	release()
+	r.settle()
+}
+
+func TestDisconnectDropsTheQueuedWrites(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	release := r.cams[0].hold(t)
+
+	drag(r.slider(idBright), 60)
+	r.until("the write starts", func() bool { return r.cams[0].writes(idBright) == 1 })
+	drag(r.slider(idBright), 70) // still queued when the camera goes
+
+	r.unplug(0)
+	r.until("the disconnect shows", func() bool { return !r.m.connected })
+	r.replug(0)
+	r.until("the camera is back", func() bool { return r.m.connected })
+	release()
+	r.settle()
+
+	if got := r.cams[0].values(idBright); slices.Contains(got, 70) {
+		t.Fatalf("a write queued before the disconnect reached the device: %v", got)
 	}
 }

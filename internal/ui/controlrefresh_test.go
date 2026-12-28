@@ -2,7 +2,6 @@ package ui
 
 import (
 	"testing"
-	"time"
 
 	"fyne.io/fyne/v2"
 
@@ -150,12 +149,9 @@ func TestFailedWriteShowsTheDeviceValueAgain(t *testing.T) {
 	s := r.slider(idBright)
 
 	drag(s, 90)
-	r.until("the slider returns", func() bool { return s.Value == 50 })
-	r.drain(50 * time.Millisecond)
-
-	if !footerHas(r, "Write failed") {
-		t.Fatalf("footer = %q", r.m.footerMsg.Text)
-	}
+	r.until("the slider returns and the failure shows", func() bool {
+		return s.Value == 50 && footerHas(r, "Write failed")
+	})
 }
 
 func TestLayoutChangeRebuildsThePanel(t *testing.T) {
