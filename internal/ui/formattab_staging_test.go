@@ -209,3 +209,36 @@ func TestFormatTabApplyWithoutRatesWhenQueryFails(t *testing.T) {
 
 	r.q.expect()
 }
+
+func TestFormatTabExactRateFieldOnlyForRanges(t *testing.T) {
+	ranged := []domain.IntervalCap{{
+		Type: domain.IntervalContinuous,
+		Min:  domain.FrameInterval{Num: 1, Den: 60}, Max: domain.FrameInterval{Num: 1, Den: 5},
+	}}
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60, 30), 640: ranged})
+	r.q.expect()
+
+	if r.tab.fpsEntry.Visible() {
+		t.Fatal("a discrete list needs no exact field")
+	}
+
+	r.tab.sizeSel.SetSelected("640×480")
+	r.q.expect()
+
+	if !r.tab.fpsEntry.Visible() {
+		t.Fatal("a range needs the exact field")
+	}
+
+	r.tab.fpsEntry.OnSubmitted("29.97")
+
+	if got := *r.tab.VM().Staged().Interval; got != (domain.FrameInterval{Num: 1001, Den: 30000}) {
+		t.Fatalf("staged %v", got)
+	}
+
+	// Out of range: clamped, not left to fail on Apply.
+	r.tab.fpsEntry.OnSubmitted("240")
+
+	if got := *r.tab.VM().Staged().Interval; got != (domain.FrameInterval{Num: 1, Den: 60}) {
+		t.Fatalf("staged %v, want the fastest supported", got)
+	}
+}

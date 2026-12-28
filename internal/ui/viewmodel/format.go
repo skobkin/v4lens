@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
@@ -362,4 +364,61 @@ func candidateIntervals(caps []domain.IntervalCap, want domain.FrameInterval) []
 
 func fps(iv domain.FrameInterval) float64 {
 	return float64(iv.Den) / float64(iv.Num)
+}
+
+// ntscRates are the decimal spellings of the 1001-based rates, in
+// thousandths of a frame per second.
+var ntscRates = map[uint64]domain.FrameInterval{
+	23976:  {Num: 1001, Den: 24000},
+	29970:  {Num: 1001, Den: 30000},
+	59940:  {Num: 1001, Den: 60000},
+	119880: {Num: 1001, Den: 120000},
+}
+
+// ParseFrameRate reads a typed rate, either frames per second ("30", "29.97",
+// up to three decimals) or an exact interval ("1/30").
+func ParseFrameRate(s string) (domain.FrameInterval, error) {
+	s = strings.TrimSpace(s)
+
+	var iv domain.FrameInterval
+
+	if num, den, ok := strings.Cut(s, "/"); ok {
+		n, nerr := strconv.ParseUint(strings.TrimSpace(num), 10, 32)
+		d, derr := strconv.ParseUint(strings.TrimSpace(den), 10, 32)
+
+		if nerr != nil || derr != nil {
+			return iv, fmt.Errorf("bad interval %q", s)
+		}
+
+		iv = domain.FrameInterval{Num: uint32(n), Den: uint32(d)} //nolint:gosec // bounded by ParseUint 32
+	} else {
+		whole, frac, point := strings.Cut(s, ".")
+
+		if point && (frac == "" || len(frac) > 3 || whole == "") {
+			return iv, fmt.Errorf("expected a rate with at most three decimals or num/den, got %q", s)
+		}
+
+		// The rate in thousandths.
+		milli, err := strconv.ParseUint(whole+(frac + "000")[:3], 10, 64)
+		if err != nil || milli/1000 > math.MaxUint32 {
+			return iv, fmt.Errorf("expected a frame rate or num/den, got %q", s)
+		}
+
+		ntsc, isNTSC := ntscRates[milli]
+
+		switch {
+		case isNTSC:
+			iv = ntsc
+		case milli%1000 == 0:
+			iv = domain.FrameInterval{Num: 1, Den: uint32(milli / 1000)} //nolint:gosec // checked above
+		case milli <= math.MaxUint32:
+			iv = domain.FrameInterval{Num: 1000, Den: uint32(milli)}
+		}
+	}
+
+	if !iv.Valid() {
+		return iv, fmt.Errorf("%q is not a usable frame rate", s)
+	}
+
+	return iv, nil
 }

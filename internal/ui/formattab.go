@@ -46,6 +46,7 @@ type FormatTab struct {
 	gen  int
 
 	// State of the latest frame-rate query.
+	caps         []domain.IntervalCap
 	ratesLoading bool
 	ratesErr     error
 
@@ -145,7 +146,7 @@ func (t *FormatTab) rebuild() {
 
 	t.fpsSel = widget.NewSelect(nil, t.onFPSLabel)
 	t.fpsEntry = widget.NewEntry()
-	t.fpsEntry.SetPlaceHolder("exact interval, e.g. 1/60")
+	t.fpsEntry.SetPlaceHolder("fps or 1/60")
 	t.fpsEntry.OnSubmitted = t.onFPSEntry
 
 	t.status = widget.NewLabel("")
@@ -312,14 +313,20 @@ func (t *FormatTab) onFPSEntry(s string) {
 		return
 	}
 
-	iv, err := parseInterval(s)
+	iv, err := viewmodel.ParseFrameRate(s)
 	if err != nil {
-		t.status.SetText("invalid interval: " + err.Error())
+		t.status.SetText("invalid frame rate: " + err.Error())
 
 		return
 	}
 
 	t.stageInterval(iv)
+
+	// The field only exists for ranges: keep the value inside them.
+	if hasRange(t.caps) && t.vm.FitInterval(t.caps) {
+		t.refresh()
+		t.syncFPSSelection()
+	}
 }
 
 func (t *FormatTab) stageInterval(iv domain.FrameInterval) {
@@ -447,11 +454,13 @@ func (t *FormatTab) onRevert() {
 func (t *FormatTab) loadIntervals() {
 	t.gen++
 	gen := t.gen
-	t.ratesLoading, t.ratesErr = false, nil
+	t.ratesLoading, t.ratesErr, t.caps = false, nil, nil
 
 	if t.vm == nil || !t.vm.TimePerFrame {
 		return
 	}
+
+	t.fpsEntry.Hide()
 
 	t.fpsSel.Options = nil
 	t.fpsSel.PlaceHolder = "loading…"
@@ -506,7 +515,11 @@ func (t *FormatTab) loadIntervals() {
 				err = errors.New("none reported")
 			}
 
-			t.ratesErr = err
+			t.ratesErr, t.caps = err, caps
+
+			if hasRange(caps) {
+				t.fpsEntry.Show()
+			}
 
 			// A clean tab shows what the device does, listed or not.
 			fitted := err == nil && t.vm.Dirty() && t.vm.FitInterval(caps)
@@ -559,6 +572,16 @@ func (t *FormatTab) refresh() {
 	}
 }
 
+func hasRange(caps []domain.IntervalCap) bool {
+	for _, c := range caps {
+		if c.Type != domain.IntervalDiscrete {
+			return true
+		}
+	}
+
+	return false
+}
+
 // updateButtons enables Apply and Revert for staged changes. Apply also waits
 // for the rate query, which may still move the staged rate.
 func (t *FormatTab) updateButtons() {
@@ -601,7 +624,7 @@ func ivLabel(iv domain.FrameInterval) string {
 // intervalForLabel extracts the exact rational from a picker label.
 func intervalForLabel(label string) (domain.FrameInterval, bool) {
 	if i := strings.LastIndex(label, "("); i >= 0 {
-		if iv, err := parseInterval(strings.TrimSuffix(label[i+1:], ")")); err == nil {
+		if iv, err := viewmodel.ParseFrameRate(strings.TrimSuffix(label[i+1:], ")")); err == nil {
 			return iv, true
 		}
 	}
@@ -618,34 +641,6 @@ func fpsOptionFor(opts []string, iv domain.FrameInterval) (string, bool) {
 	}
 
 	return "", false
-}
-
-// parseInterval parses an exact rational "num/den" (0/0 is never valid).
-func parseInterval(s string) (domain.FrameInterval, error) {
-	s = strings.TrimSpace(s)
-
-	num, den, ok := strings.Cut(s, "/")
-	if !ok {
-		return domain.FrameInterval{}, fmt.Errorf("expected num/den, got %q", s)
-	}
-
-	n, err := strconv.ParseUint(strings.TrimSpace(num), 10, 32)
-	if err != nil {
-		return domain.FrameInterval{}, fmt.Errorf("bad numerator %q", num)
-	}
-
-	d, err := strconv.ParseUint(strings.TrimSpace(den), 10, 32)
-	if err != nil {
-		return domain.FrameInterval{}, fmt.Errorf("bad denominator %q", den)
-	}
-
-	iv := domain.FrameInterval{Num: uint32(n), Den: uint32(d)} //nolint:gosec // bounded by ParseUint 32
-
-	if !iv.Valid() {
-		return domain.FrameInterval{}, fmt.Errorf("0/0 is not a valid interval")
-	}
-
-	return iv, nil
 }
 
 func inputOptions(vm *viewmodel.FormatVM) []string {

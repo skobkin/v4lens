@@ -346,3 +346,34 @@ func TestFormatVMFitInterval(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFrameRate(t *testing.T) {
+	for in, want := range map[string]domain.FrameInterval{
+		"30":      {Num: 1, Den: 30},
+		"60":      {Num: 1, Den: 60},
+		"30.000":  {Num: 1, Den: 30},
+		"23.976":  {Num: 1001, Den: 24000},
+		"29.97":   {Num: 1001, Den: 30000},
+		"59.94":   {Num: 1001, Den: 60000},
+		"119.88":  {Num: 1001, Den: 120000},
+		"7.5":     {Num: 1000, Den: 7500},
+		"0.125":   {Num: 1000, Den: 125},
+		"1/30":    {Num: 1, Den: 30},
+		"1001/60": {Num: 1001, Den: 60},
+	} {
+		got, err := ParseFrameRate(in)
+		if err != nil || got != want {
+			t.Errorf("ParseFrameRate(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+
+	if got, err := ParseFrameRate(" 25 "); err != nil || got.Den != 25 {
+		t.Errorf("padded input = %v, %v", got, err)
+	}
+
+	for _, in := range []string{"", "0", "0.000", "-30", "+30", "abc", "29.9701", "30.", ".5", "1e3", "0/0", "1/0", "4294968.5", "5000000000"} {
+		if got, err := ParseFrameRate(in); err == nil {
+			t.Errorf("ParseFrameRate(%q) = %v, want an error", in, got)
+		}
+	}
+}
