@@ -9,7 +9,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
 	"git.skobk.in/skobkin/v4lens/internal/config"
@@ -342,7 +341,7 @@ func TestMainWindowWriteResultUpdatesRenderer(t *testing.T) {
 		nil,
 	)
 
-	entry := find[*widget.Entry](r.Object())
+	entry := find[*commitEntry](r.Object())
 
 	if entry == nil || entry.Text != "7" {
 		t.Fatalf("renderer not refreshed from effective read-back: %v", entry)

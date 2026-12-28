@@ -106,9 +106,10 @@ func (a *App) WriteControl(ctx context.Context, key string, id uint32, v domain.
 }
 
 // WriteControlExclusive routes a control write through an exclusive
-// mutation and refreshes snapshots afterwards. MODIFY_LAYOUT controls MUST
-// use this path: the write can invalidate buffer layout, so it may never
-// run as an ordinary live write next to an active stream.
+// mutation. MODIFY_LAYOUT controls MUST use this path: the write can
+// invalidate buffer layout, so it may never run as an ordinary live write
+// next to an active stream. The layout change may alter formats too: the
+// caller follows up with Refresh.
 func (a *App) WriteControlExclusive(ctx context.Context, key string, id uint32, v domain.ControlValue) (domain.WriteResult, error) {
 	sess, err := a.sessionFor(key)
 	if err != nil {
@@ -145,9 +146,6 @@ func (a *App) WriteControlExclusive(ctx context.Context, key string, id uint32, 
 	if err != nil {
 		return domain.WriteResult{}, err
 	}
-
-	// Layout change may alter formats/capabilities: refresh honestly.
-	a.refreshSnapshots(key)
 
 	return wr, nil
 }

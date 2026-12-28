@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -8,6 +9,8 @@ import (
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
 )
+
+var errInjected = errors.New("injected")
 
 func TestControlCallbacksDoNotWaitForTheDevice(t *testing.T) {
 	r := newControlRig(t, rigCamera("Cam A"))

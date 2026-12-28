@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -207,7 +209,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		win:           m.win,
 		LookupKey:     func() string { return m.selected },
 		LookupProfile: func() string { return m.profileName },
-		OnChange:      m.refreshProfiles,
+		OnChange:      m.onProfilesChanged,
 	}
 
 	m.format.Lookup = func() string { return m.selected }
@@ -218,7 +220,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.format.QueryIntervals = a.QueryIntervals
 	m.format.OnDirty = m.updateFooter
 
-	m.saveBtn.OnTapped = m.actions.save
+	m.saveBtn.OnTapped = func() { m.afterWrites(m.actions.save) }
 
 	m.win.SetCloseIntercept(m.onClose)
 
@@ -592,6 +594,16 @@ func (m *MainWindow) refreshProfiles() {
 	m.updateFooter()
 }
 
+// onProfilesChanged follows a profile operation. The device is read again,
+// so the modified state compares against what it reports now.
+func (m *MainWindow) onProfilesChanged() {
+	m.refreshProfiles()
+
+	if key := m.selected; key != "" {
+		go m.app.RefreshControls(key)
+	}
+}
+
 // updateDefaultMark shows the star marker only while the selected profile
 // is the device's default.
 func (m *MainWindow) updateDefaultMark() {
@@ -660,14 +672,46 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 		return
 	}
 
-	// A fresh read-back invalidates any in-flight write intents.
-	m.resetCoalescer()
+	// The snapshot is shared with other subscribers; write results are
+	// recorded in our copy.
+	ev.Values = maps.Clone(ev.Values)
+	if ev.Values == nil {
+		ev.Values = map[uint32]domain.ControlValue{}
+	}
 
+	previous := m.snap
 	m.snap = &ev
 
+	switch {
+	case previous != nil && sameLayout(previous.Descriptors, ev.Descriptors):
+		for _, p := range m.panels() {
+			p.Update(ev.Descriptors, ev.Values, m.isUnsettled)
+		}
+	default:
+		// Writes made for the old layout may not fit the new one.
+		if previous != nil {
+			m.resetCoalescer()
+		}
+
+		m.rebuildPanels()
+	}
+
+	m.updateFooter()
+}
+
+func (m *MainWindow) panels() []*ControlPanel {
+	return []*ControlPanel{m.imageP, m.ptzP, m.advP}
+}
+
+func (m *MainWindow) isUnsettled(id uint32) bool {
+	return m.coalescer != nil && m.coalescer.Unsettled(id)
+}
+
+// rebuildPanels builds the control widgets for the current snapshot.
+func (m *MainWindow) rebuildPanels() {
 	var imageDescs, ptzDescs, advDescs []domain.ControlDescriptor
 
-	for _, d := range ev.Descriptors {
+	for _, d := range m.snap.Descriptors {
 		switch viewmodel.Classify(d).Tab { //nolint:exhaustive // everything else is Advanced
 		case viewmodel.TabImage:
 			imageDescs = append(imageDescs, d)
@@ -680,15 +724,13 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 
 	hooks := m.controlHooks()
 
-	m.imageP.hooks = hooks
-	m.ptzP.hooks = hooks
-	m.advP.hooks = hooks
+	for _, p := range m.panels() {
+		p.hooks = hooks
+	}
 
-	m.imageP.SetContent(imageDescs, ev.Values, false)
-	m.ptzP.SetContent(ptzDescs, ev.Values, false)
-	m.advP.SetContent(advDescs, ev.Values, true)
-
-	m.updateFooter()
+	m.imageP.SetContent(imageDescs, m.snap.Values, false)
+	m.ptzP.SetContent(ptzDescs, m.snap.Values, false)
+	m.advP.SetContent(advDescs, m.snap.Values, true)
 }
 
 func (m *MainWindow) onFormatSnapshot(ev app.FormatSnapshot) {
@@ -831,10 +873,14 @@ func (m *MainWindow) onWriteResult(from *viewmodel.Coalescer, id uint32, wr doma
 		return
 	}
 
-	if wr.Effective != nil && !from.Unsettled(id) {
-		for _, p := range []*ControlPanel{m.imageP, m.ptzP, m.advP} {
+	if wr.Effective != nil {
+		if m.snap != nil {
+			m.snap.Values[id] = *wr.Effective
+		}
+
+		for _, p := range m.panels() {
 			if r := p.Renderer(id); r != nil {
-				r.SetValue(*wr.Effective)
+				r.Update(wr.Effective, from.Unsettled(id))
 			}
 		}
 	}
@@ -879,6 +925,16 @@ func (m *MainWindow) setupCoalescer() {
 		viewmodel.DefaultCoalescePeriod,
 		nil,
 	)
+	// Writes can change other controls' values and state; layout writes can
+	// change the formats too.
+	c.OnIdle(func(full bool) {
+		if full {
+			m.app.Refresh(key)
+		} else {
+			m.app.RefreshControls(key)
+		}
+	})
+
 	m.coalescer = c
 }
 
@@ -904,6 +960,35 @@ func (m *MainWindow) unsettledWrites() int {
 
 	return m.coalescer.UnsettledCount()
 }
+
+// afterWrites runs fn once the writes made so far have reached the device, so
+// that fn reads their outcome. It does nothing after a device switch.
+func (m *MainWindow) afterWrites(fn func()) {
+	c := m.coalescer
+	if m.unsettledWrites() == 0 {
+		fn()
+
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), saveWaitTimeout)
+		defer cancel()
+
+		if err := c.Flush(ctx); err != nil {
+			m.log.Warn("saving before the pending writes finished", "err", err)
+		}
+
+		m.dispatch(func() {
+			if c == m.coalescer {
+				fn()
+			}
+		})
+	}()
+}
+
+// saveWaitTimeout bounds how long Save waits for pending writes.
+const saveWaitTimeout = 5 * time.Second
 
 // ---- footer ----
 

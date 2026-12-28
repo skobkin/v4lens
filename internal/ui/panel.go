@@ -51,6 +51,30 @@ func (p *ControlPanel) Renderer(id uint32) ControlRenderer {
 	return p.renderers[id]
 }
 
+// Update refreshes the values and state of the shown controls in place;
+// unsettled names the controls whose widgets must keep what they show.
+func (p *ControlPanel) Update(
+	descs []domain.ControlDescriptor,
+	values map[uint32]domain.ControlValue,
+	unsettled func(id uint32) bool,
+) {
+	for _, d := range descs {
+		r, ok := p.renderers[d.ID]
+		if !ok {
+			continue
+		}
+
+		var v *domain.ControlValue
+
+		if val, ok := values[d.ID]; ok {
+			v = &val
+		}
+
+		r.Update(v, unsettled(d.ID))
+		r.SetDisabled(disabledOf(d), disabledReasonOf(d))
+	}
+}
+
 // SetContent rebuilds the panel from descriptors and current values.
 // Values may lack entries for write-only controls; those render editable
 // without an echo.

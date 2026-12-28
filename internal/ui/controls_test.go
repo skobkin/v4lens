@@ -205,7 +205,7 @@ func TestIntegerSliderRendererBidirectional(t *testing.T) {
 	obj := r.Object()
 
 	slider := find[*widget.Slider](obj)
-	entry := find[*widget.Entry](obj)
+	entry := find[*commitEntry](obj)
 
 	if slider == nil || entry == nil {
 		t.Fatal("slider/entry missing")
@@ -266,7 +266,7 @@ func TestInactiveSliderDisablesEntry(t *testing.T) {
 	obj := r.Object()
 
 	slider := find[*widget.Slider](obj)
-	entry := find[*widget.Entry](obj)
+	entry := find[*commitEntry](obj)
 
 	if slider == nil || entry == nil {
 		t.Fatal("slider/entry missing")
@@ -301,7 +301,7 @@ func TestIntegerEntryRendererNormalizes(t *testing.T) {
 		}},
 	)
 
-	entry := find[*widget.Entry](r.Object())
+	entry := find[*commitEntry](r.Object())
 
 	entry.OnSubmitted("99999999999999") // clamps to max
 
@@ -329,7 +329,7 @@ func TestBitmaskRendererParsesHex(t *testing.T) {
 		}},
 	)
 
-	entry := find[*widget.Entry](r.Object())
+	entry := find[*commitEntry](r.Object())
 
 	if entry.Text != "0xdeadbeef" {
 		t.Fatalf("rendered = %q", entry.Text)

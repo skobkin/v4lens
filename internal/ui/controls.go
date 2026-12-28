@@ -94,12 +94,15 @@ type Hooks struct {
 	Commit func(id uint32, v domain.ControlValue)
 }
 
-// ControlRenderer is one live control row. SetValue refreshes from
-// read-backs; SetFlags reflects dependency state (inactive/grabbed).
+// ControlRenderer is one live control row. SetValue and Update refresh from
+// read-backs; SetDisabled reflects the control's state.
 type ControlRenderer interface {
 	ID() uint32
 	Object() fyne.CanvasObject
 	SetValue(v domain.ControlValue)
+	// Update is SetValue that keeps the widget as it is while a write is
+	// unsettled or the user is editing; v is nil when the read failed.
+	Update(v *domain.ControlValue, unsettled bool)
 	SetDisabled(disabled bool, reason string)
 }
 
@@ -130,7 +133,7 @@ func newControlRenderer(d domain.ControlDescriptor, value *domain.ControlValue, 
 	}
 
 	if value != nil {
-		r.value = *value
+		r.value, r.has = *value, true
 	}
 
 	return r
@@ -146,6 +149,12 @@ type baseRenderer struct {
 	build func(*baseRenderer) fyne.CanvasObject
 	echo  bool
 
+	// has reports that value holds something to show.
+	has bool
+	// dragging is true from a slider's first movement to its release.
+	dragging bool
+	entry    *commitEntry
+
 	object   fyne.CanvasObject
 	editor   fyne.Disableable
 	setValue func(*baseRenderer, domain.ControlValue)
@@ -159,21 +168,40 @@ func (r *baseRenderer) ID() uint32 {
 func (r *baseRenderer) Object() fyne.CanvasObject {
 	if r.object == nil {
 		r.object = r.build(r)
-		r.applyValue(r.value)
+		r.render()
 	}
 
 	return r.object
 }
 
 func (r *baseRenderer) SetValue(v domain.ControlValue) {
-	r.value = v
+	r.Update(&v, false)
+}
 
-	if r.setValue != nil {
-		r.setValue(r, v)
+func (r *baseRenderer) Update(v *domain.ControlValue, unsettled bool) {
+	switch {
+	case v != nil:
+		r.value, r.has = *v, true
+	case r.desc.Readable():
+		r.has = false
+	default:
+		// Nothing to read back: what the user entered stays.
+		return
 	}
+
+	if unsettled || r.dragging || (r.entry != nil && r.entry.typing()) {
+		return
+	}
+
+	r.render()
 }
 
 func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
+	// A disabled slider never reports the release.
+	if disabled {
+		r.dragging = false
+	}
+
 	r.reason.SetText(reason)
 
 	if disabled {
@@ -190,10 +218,10 @@ func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
 	}
 }
 
-// applyValue pushes the current value into a freshly built widget tree.
-func (r *baseRenderer) applyValue(v domain.ControlValue) {
-	if r.setValue != nil {
-		r.setValue(r, v)
+// render pushes the current value into the widgets.
+func (r *baseRenderer) render() {
+	if r.has && r.setValue != nil {
+		r.setValue(r, r.value)
 	}
 }
 
@@ -209,6 +237,10 @@ func (r *baseRenderer) guard() func() {
 // commit routes a confirmed write; MODIFY_LAYOUT controls never ride the
 // coalescer — they always take the exclusive path.
 func (r *baseRenderer) commit(v domain.ControlValue) {
+	if r.desc.Type != domain.TypeButton {
+		r.value, r.has = v, true
+	}
+
 	if r.hooks.Commit != nil {
 		r.hooks.Commit(r.desc.ID, v)
 	}
@@ -316,49 +348,53 @@ func buildButton(r *baseRenderer) fyne.CanvasObject {
 }
 
 func buildString(r *baseRenderer) fyne.CanvasObject {
-	entry := widget.NewEntry()
-	entry.SetPlaceHolder("value; Enter to apply")
-
-	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
-		defer br.guard()()
-
-		entry.SetText(v.Str)
-	}
-
-	entry.OnSubmitted = func(s string) {
+	entry := newCommitEntry(func(s string) {
 		if r.echo {
 			return
 		}
 
 		r.commit(domain.NewStringValue(r.desc.ID, s))
+	})
+	entry.SetPlaceHolder("value; Enter to apply")
+	r.entry = entry
+
+	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
+		defer br.guard()()
+
+		entry.show(v.Str)
 	}
 
 	return withReason(r, entry)
 }
 
 func buildBitmask(r *baseRenderer) fyne.CanvasObject {
-	entry := widget.NewEntry()
-	entry.SetPlaceHolder("0x00000000; Enter to apply")
+	var entry *commitEntry
 
-	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
-		defer br.guard()()
-
-		entry.SetText(fmt.Sprintf("0x%08x", uint64(v.Int)&0xffffffff)) //nolint:gosec // bitmasks are u32; masking is the point
+	show := func(v int64) {
+		entry.show(fmt.Sprintf("0x%08x", uint64(v)&0xffffffff)) //nolint:gosec // bitmasks are u32; masking is the point
 	}
 
-	entry.OnSubmitted = func(s string) {
+	entry = newCommitEntry(func(s string) {
 		if r.echo {
 			return
 		}
 
 		v, err := strconv.ParseInt(strings.TrimSpace(s), 0, 64)
 		if err != nil {
-			entry.SetText(fmt.Sprintf("0x%08x", uint64(r.value.Int)&0xffffffff)) //nolint:gosec // bitmasks are u32; masking is the point
+			show(r.value.Int)
 
 			return
 		}
 
 		r.commit(domain.NewIntValue(r.desc.ID, domain.TypeBitmask, v))
+	})
+	entry.SetPlaceHolder("0x00000000; Enter to apply")
+	r.entry = entry
+
+	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
+		defer br.guard()()
+
+		show(v.Int)
 	}
 
 	return withReason(r, entry)
@@ -368,8 +404,7 @@ func buildBitmask(r *baseRenderer) fyne.CanvasObject {
 // slider + entry pair: dragging offers coalesced writes, release commits,
 // and an entry submit normalizes (clamp + step) before committing.
 func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
-	entry := widget.NewEntry()
-	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	var entry *commitEntry
 
 	slider := widget.NewSlider(float64(r.desc.Min), float64(r.desc.Max))
 	slider.Step = 1
@@ -379,43 +414,10 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 	}
 
 	setEntry := func(v int64) {
-		entry.SetText(strconv.FormatInt(v, 10))
+		entry.show(strconv.FormatInt(v, 10))
 	}
 
-	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
-		defer br.guard()()
-
-		// Read-back is authoritative even if the driver reports something
-		// outside the advertised range — never clamp the echo.
-		slider.Value = float64(v.Int)
-		slider.Refresh()
-		setEntry(v.Int)
-	}
-
-	slider.OnChanged = func(f float64) {
-		if r.echo {
-			return
-		}
-
-		setEntry(int64(f))
-
-		r.offer(domain.NewIntValue(r.desc.ID, r.desc.Type, int64(f)))
-	}
-
-	slider.OnChangeEnded = func(f float64) {
-		if r.echo {
-			return
-		}
-
-		r.commit(domain.NewIntValue(r.desc.ID, r.desc.Type, int64(f)))
-	}
-
-	// The editor is wrapped in a layout container; register BOTH the slider
-	// and the entry as disableable targets explicitly — an inactive control
-	// must not leave a freely editable entry next to a dead slider.
-	r.editor = disableGroup{slider, entry}
-
-	entry.OnSubmitted = func(s string) {
+	entry = newCommitEntry(func(s string) {
 		if r.echo {
 			return
 		}
@@ -441,7 +443,44 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 		setEntry(norm)
 
 		r.commit(domain.NewIntValue(r.desc.ID, r.desc.Type, norm))
+	})
+	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	r.entry = entry
+
+	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
+		defer br.guard()()
+
+		// Read-back is authoritative even if the driver reports something
+		// outside the advertised range — never clamp the echo.
+		slider.Value = float64(v.Int)
+		slider.Refresh()
+		setEntry(v.Int)
 	}
+
+	slider.OnChanged = func(f float64) {
+		if r.echo {
+			return
+		}
+
+		setEntry(int64(f))
+
+		r.dragging = true
+		r.offer(domain.NewIntValue(r.desc.ID, r.desc.Type, int64(f)))
+	}
+
+	slider.OnChangeEnded = func(f float64) {
+		if r.echo {
+			return
+		}
+
+		r.dragging = false
+		r.commit(domain.NewIntValue(r.desc.ID, r.desc.Type, int64(f)))
+	}
+
+	// The editor is wrapped in a layout container; register BOTH the slider
+	// and the entry as disableable targets explicitly — an inactive control
+	// must not leave a freely editable entry next to a dead slider.
+	r.editor = disableGroup{slider, entry}
 
 	// Fixed-width entry: wide enough for practical values, so no inner
 	// scrollbar and every row's entry shares the same edges.
@@ -450,39 +489,43 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 
 // buildIntegerEntry renders an awkward-range integer as a plain entry.
 func buildIntegerEntry(r *baseRenderer) fyne.CanvasObject {
-	entry := widget.NewEntry()
-	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	var entry *commitEntry
 
-	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
-		defer br.guard()()
-
-		entry.SetText(strconv.FormatInt(v.Int, 10))
+	show := func(v int64) {
+		entry.show(strconv.FormatInt(v, 10))
 	}
 
-	entry.OnSubmitted = func(s string) {
+	entry = newCommitEntry(func(s string) {
 		if r.echo {
 			return
 		}
 
 		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 		if err != nil {
-			entry.SetText(strconv.FormatInt(r.value.Int, 10))
+			show(r.value.Int)
 
 			return
 		}
 
 		norm, err := viewmodel.NormalizeNumeric(v, r.desc.Min, r.desc.Max, r.desc.Step)
 		if err != nil {
-			entry.SetText(strconv.FormatInt(r.value.Int, 10))
+			show(r.value.Int)
 
 			return
 		}
 
-		set := norm
 		defer r.guard()()
-		entry.SetText(strconv.FormatInt(set, 10))
 
+		show(norm)
 		r.commit(domain.NewIntValue(r.desc.ID, r.desc.Type, norm))
+	})
+	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	r.entry = entry
+
+	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
+		defer br.guard()()
+
+		show(v.Int)
 	}
 
 	return withReason(r, entry)
