@@ -199,9 +199,14 @@ func newControlRig(t *testing.T, cams ...fakebackend.Options) *controlRig {
 		a.Stop()
 	})
 
-	r.until("the first device is shown", func() bool {
-		return len(r.m.devices) == len(cams) && r.m.snap != nil && r.m.fmtSnap != nil
-	})
+	r.until("the cameras are listed", func() bool { return len(r.m.devices) == len(cams) })
+
+	// Which camera appeared first, and was picked, varies.
+	if r.m.selected != r.keyOf(0) {
+		r.m.selectDevice(r.keyOf(0))
+	}
+
+	r.until("the first device is shown", func() bool { return r.m.snap != nil && r.m.fmtSnap != nil })
 	// Connecting and selecting both publish a snapshot; let both arrive.
 	r.drain(100 * time.Millisecond)
 

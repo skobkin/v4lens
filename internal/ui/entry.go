@@ -2,14 +2,18 @@ package ui
 
 import "fyne.io/fyne/v2/widget"
 
-// commitEntry is an Entry that knows whether the user is typing into it:
-// refreshes must not overwrite such text. Everything else is widget.Entry.
+// commitEntry is an Entry that commits on focus loss as well as on Enter, and
+// knows whether the user is typing into it: refreshes must not overwrite such
+// text. Everything else is widget.Entry.
 type commitEntry struct {
 	widget.Entry
 
 	focused bool
 	// committed is the text last put into the field or committed from it.
 	committed string
+	// restore, if set, re-renders the current value after a visit that
+	// committed nothing.
+	restore func()
 }
 
 func newCommitEntry(commit func(text string)) *commitEntry {
@@ -44,4 +48,16 @@ func (e *commitEntry) FocusGained() {
 func (e *commitEntry) FocusLost() {
 	e.focused = false
 	e.Entry.FocusLost()
+
+	if e.Text != e.committed && !e.Disabled() {
+		e.OnSubmitted(e.Text)
+
+		return
+	}
+
+	e.show(e.committed)
+
+	if e.restore != nil {
+		e.restore()
+	}
 }

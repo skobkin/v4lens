@@ -382,6 +382,7 @@ func buildString(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.SetPlaceHolder("value; Enter to apply")
 	r.entry = entry
+	entry.restore = r.render
 	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
@@ -416,6 +417,7 @@ func buildBitmask(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.SetPlaceHolder("0x00000000; Enter to apply")
 	r.entry = entry
+	entry.restore = r.render
 	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
@@ -473,6 +475,7 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.TextStyle = fyne.TextStyle{Monospace: true}
 	r.entry = entry
+	entry.restore = r.render
 	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
@@ -550,6 +553,7 @@ func buildIntegerEntry(r *baseRenderer) fyne.CanvasObject {
 	})
 	entry.TextStyle = fyne.TextStyle{Monospace: true}
 	r.entry = entry
+	entry.restore = r.render
 	r.focusable = []fyne.Focusable{entry}
 
 	r.setValue = func(br *baseRenderer, v domain.ControlValue) {
