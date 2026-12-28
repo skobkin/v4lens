@@ -56,6 +56,26 @@ func (a *App) reserveApply(key string) applyTicket {
 	}}
 }
 
+// noteApplyEnd numbers the end of an apply among the device's reads and
+// writes, before the apply stops counting as running.
+func (a *App) noteApplyEnd(key string) {
+	seq := a.seq.Add(1)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.applied[key] = seq
+}
+
+// AppliedSeq compares with ControlsSnapshot.Seq: a snapshot with a lower
+// number was read before the latest apply finished.
+func (a *App) AppliedSeq(key string) uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.applied[key]
+}
+
 // Applying reports whether an apply of the device is running or waiting.
 func (a *App) Applying(key string) bool {
 	a.mu.Lock()

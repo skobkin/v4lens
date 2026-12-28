@@ -93,6 +93,9 @@ func (m *MainWindow) stopMessageTimer() {
 // dirty-state subtext. Middle: the last apply/write message, else the
 // writes in flight. Right: the dirty warning (spec §7).
 func (m *MainWindow) updateFooter() {
+	// Asked once: an apply can end while the footer is being drawn.
+	applying := m.applying()
+
 	switch {
 	case m.selected == "":
 		m.profileTitle.SetText("No device selected")
@@ -106,7 +109,7 @@ func (m *MainWindow) updateFooter() {
 		switch diffs := m.profileDiffs(); {
 		case !m.connected:
 			m.profileState.SetText("Camera disconnected")
-		case m.app.Applying(m.selected):
+		case applying:
 			m.profileState.SetText("Applying…")
 		case diffs < 0:
 			m.profileState.SetText("Profile state unknown")
@@ -127,7 +130,7 @@ func (m *MainWindow) updateFooter() {
 	}
 
 	// Differences from a profile still on its way would mislead.
-	if m.connected && m.profileName != "" && !m.app.Applying(m.selected) && m.profileDiffs() > 0 {
+	if m.connected && m.profileName != "" && !applying && m.profileDiffs() > 0 {
 		m.warnIcon.Show()
 		m.warnText.Show()
 	} else {
@@ -140,6 +143,12 @@ func (m *MainWindow) updateFooter() {
 	} else {
 		m.profileStar.Hide()
 	}
+}
+
+// applying reports an apply of the selected device that is under way, or
+// finished without the values on show having been read since.
+func (m *MainWindow) applying() bool {
+	return m.app.Applying(m.selected) || (m.snap != nil && m.app.AppliedSeq(m.selected) > m.readSeq)
 }
 
 // profileDiffs counts the profile-managed differences between the selected

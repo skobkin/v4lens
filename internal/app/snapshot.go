@@ -63,8 +63,10 @@ func (a *App) refresh(key string, withFormat bool) {
 		controlsErr, fmtError error
 	)
 
+	var seq uint64
+
 	err = sess.Do(ctx, func(h device.Handle) error {
-		seq := a.seq.Add(1)
+		seq = a.seq.Add(1)
 		controls, controlsErr = a.readControlsSnapshot(ctx, h, key)
 		controls.Seq = seq
 
@@ -76,6 +78,7 @@ func (a *App) refresh(key string, withFormat bool) {
 	})
 	if err != nil {
 		controlsErr, fmtError = err, err
+		seq = a.seq.Add(1)
 	}
 
 	// Publishing under mu orders the snapshots before the DevicesChanged of
@@ -87,22 +90,22 @@ func (a *App) refresh(key string, withFormat bool) {
 		return
 	}
 
+	// A format that was read goes ahead of the controls: with them the window
+	// takes the read-back as whole.
+	if withFormat && fmtError == nil {
+		a.bus.Publish(format)
+	}
+
 	if controlsErr != nil {
 		a.log.Warn("control snapshot failed", "device", key, "err", controlsErr)
-		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotControls, Err: controlsErr})
+		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotControls, Err: controlsErr, Seq: seq})
 	} else {
 		a.bus.Publish(controls)
 	}
 
-	if !withFormat {
-		return
-	}
-
-	if fmtError != nil {
+	if withFormat && fmtError != nil {
 		a.log.Warn("format snapshot failed", "device", key, "err", fmtError)
-		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotFormat, Err: fmtError})
-	} else {
-		a.bus.Publish(format)
+		a.bus.Publish(SnapshotFailed{Key: key, Part: SnapshotFormat, Err: fmtError, Seq: seq})
 	}
 }
 

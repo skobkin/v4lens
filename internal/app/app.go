@@ -120,9 +120,11 @@ type App struct {
 	picks    map[string]uint64
 	line     map[string]chan struct{}
 	applying map[string]int
-	stopCh   chan struct{}
-	stopOne  sync.Once
-	wg       sync.WaitGroup
+	// applied holds the number each device's latest apply ended at.
+	applied map[string]uint64
+	stopCh  chan struct{}
+	stopOne sync.Once
+	wg      sync.WaitGroup
 }
 
 type devEntry struct {
@@ -186,6 +188,7 @@ func New(opts Options) (*App, error) {
 		picks:          map[string]uint64{},
 		line:           map[string]chan struct{}{},
 		applying:       map[string]int{},
+		applied:        map[string]uint64{},
 		notifyCooldown: DefaultNotifyCooldown,
 		nudge:          make(chan struct{}, 1),
 		lastViews:      map[string]DeviceView{},
@@ -665,6 +668,7 @@ func (a *App) applyInTurn(t applyTicket, key, name string) (profile.ApplyResult,
 
 	a.noteCaptureOutcome(key, res.Capture)
 	a.noteApplied(res, t.picks)
+	a.noteApplyEnd(key)
 	// Whoever hears of the outcome must not find the apply still running.
 	leave()
 
@@ -712,6 +716,7 @@ func (a *App) applyDefaultProfile(key, cause string) {
 
 	a.noteCaptureOutcome(key, res.Capture)
 	a.noteApplied(res, t.picks)
+	a.noteApplyEnd(key)
 	leave()
 
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",

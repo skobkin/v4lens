@@ -70,6 +70,8 @@ type SnapshotFailed struct {
 	Key  string
 	Part SnapshotPart
 	Err  error
+	// Seq is as in ControlsSnapshot, for the read that failed.
+	Seq uint64
 }
 
 // ApplyFinished reports the structured outcome of one profile apply.

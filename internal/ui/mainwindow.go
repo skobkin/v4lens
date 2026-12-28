@@ -124,6 +124,9 @@ type MainWindow struct {
 	// unfinished counts the saves and file changes on their way, which Quit
 	// gives quitWait to finish.
 	unfinished int
+	// readSeq is the number of the latest read of the controls on show, failed
+	// or not.
+	readSeq uint64
 	// leaving holds the profiles with a rename or delete on the way.
 	leaving          map[profileID]int
 	quitting, closed bool
@@ -595,6 +598,7 @@ func (m *MainWindow) selectDevice(key string) {
 	m.syncProfileSelector()
 	m.snap = nil
 	m.fmtSnap = nil
+	m.readSeq = 0
 	m.clearMessage()
 	m.ctrlErr, m.fmtErr = nil, nil
 
@@ -704,6 +708,7 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 	switch ev.Part {
 	case app.SnapshotControls:
 		m.ctrlErr = ev.Err
+		m.readSeq = max(m.readSeq, ev.Seq)
 	case app.SnapshotFormat:
 		m.fmtErr = ev.Err
 		shown, part = m.fmtSnap != nil, formatPart
@@ -722,6 +727,7 @@ func (m *MainWindow) onSnapshotFailed(ev app.SnapshotFailed) {
 	}
 
 	m.showPending()
+	m.updateFooter()
 }
 
 // The parts of a snapshot, as messages name them.
@@ -924,6 +930,7 @@ func (m *MainWindow) onControlsSnapshot(ev app.ControlsSnapshot) {
 	}
 
 	m.snap = &ev
+	m.readSeq = max(m.readSeq, ev.Seq)
 	m.readAgain(&m.ctrlErr, controlsPart)
 
 	switch {
