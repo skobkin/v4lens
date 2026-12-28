@@ -214,6 +214,10 @@ func (a *App) TryCaptureConfig(key string, cfg domain.CaptureConfig) (domain.Cap
 
 // DeleteProfile removes a stored profile, and the default pointing at it.
 func (a *App) DeleteProfile(key, name string) error {
+	return a.BeginDelete(key, name)()
+}
+
+func (a *App) deleteProfile(key, name string) error {
 	// Asked before deleting: afterwards neither name leads to a file.
 	wasDefault := a.isDefault(key, name)
 
@@ -237,6 +241,10 @@ func (a *App) DeleteProfile(key, name string) error {
 // RenameProfile renames a stored profile and updates the default reference
 // so the default survives the rename.
 func (a *App) RenameProfile(key, oldName, newName string) error {
+	return a.BeginRename(key, oldName, newName)()
+}
+
+func (a *App) renameProfile(key, oldName, newName string) error {
 	wasDefault := a.isDefault(key, oldName)
 
 	wasCurrent := a.isCurrent(key, oldName)

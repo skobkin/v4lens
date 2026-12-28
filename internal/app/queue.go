@@ -2,9 +2,10 @@ package app
 
 import "git.skobk.in/skobkin/v4lens/internal/profile"
 
-// Applies and saves of one device run in the order they were asked for: a
-// save reads what the earlier applies left, and no later apply changes it
-// meanwhile. Each takes its place in the line when it is asked for, so the
+// Applies, saves, renames and deletes of one device run in the order they were
+// asked for: a save reads what the earlier applies left, no later apply changes
+// it meanwhile, and a profile file is not moved or removed under any of them.
+// Each takes its place in the line when it is asked for, so the
 // caller's goroutines cannot reorder them.
 
 // reserve takes the next place in the device's line. wait returns when the
@@ -100,4 +101,30 @@ func (a *App) BeginSave(key, name string) (run func() (unread []string, err erro
 	}
 
 	return run, cancel
+}
+
+// BeginRename queues a RenameProfile; run performs it and must be called.
+func (a *App) BeginRename(key, oldName, newName string) (run func() error) {
+	wait, leave := a.reserve(key)
+
+	return func() error {
+		defer leave()
+
+		wait()
+
+		return a.renameProfile(key, oldName, newName)
+	}
+}
+
+// BeginDelete queues a DeleteProfile; run performs it and must be called.
+func (a *App) BeginDelete(key, name string) (run func() error) {
+	wait, leave := a.reserve(key)
+
+	return func() error {
+		defer leave()
+
+		wait()
+
+		return a.deleteProfile(key, name)
+	}
 }

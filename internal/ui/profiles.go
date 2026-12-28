@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -32,6 +33,9 @@ func (p *profileActions) save() {
 		return
 	case name == "":
 		p.saveAs()
+	case p.m.leaving[profileID{key, name}] > 0:
+		// Saving it now would bring the old name back.
+		p.m.setError("Not saved " + quoted(name) + ": it is being renamed or deleted.")
 	default:
 		p.write(key, name, false, p.m.pendingWrites())
 	}
@@ -221,10 +225,12 @@ func (p *profileActions) askRename(key, old, typed, problem string) {
 			return
 		}
 
-		end := m.beginWork()
+		end := m.beginLeaving(key, old)
+		run := m.app.BeginRename(key, old, name)
 
-		m.files(func() {
-			err := m.app.RenameProfile(key, old, name)
+		// Off the file queue: it waits for what is under way on the camera.
+		go func() {
+			err := run()
 
 			m.dispatch(func() {
 				defer end()
@@ -242,7 +248,7 @@ func (p *profileActions) askRename(key, old, typed, problem string) {
 
 				m.refreshProfiles()
 			})
-		})
+		}()
 	})
 }
 
@@ -294,10 +300,11 @@ func (p *profileActions) remove() {
 			return
 		}
 
-		end := m.beginWork()
+		end := m.beginLeaving(key, name)
+		run := m.app.BeginDelete(key, name)
 
-		m.files(func() {
-			err := m.app.DeleteProfile(key, name)
+		go func() {
+			err := run()
 
 			m.dispatch(func() {
 				defer end()
@@ -311,8 +318,27 @@ func (p *profileActions) remove() {
 
 				m.refreshProfiles()
 			})
-		})
+		}()
 	}, m.win).Show()
+}
+
+// profileID names a profile of one camera.
+type profileID struct{ key, name string }
+
+// beginLeaving is beginWork for a rename or delete, keeping note of the name
+// that is about to go.
+func (m *MainWindow) beginLeaving(key, name string) (end func()) {
+	id := profileID{key, name}
+	m.leaving[id]++
+	done := m.beginWork()
+
+	return func() {
+		if m.leaving[id]--; m.leaving[id] == 0 {
+			delete(m.leaving, id)
+		}
+
+		done()
+	}
 }
 
 // applyNow applies a profile. The outcome is presented when ApplyFinished
@@ -331,6 +357,10 @@ func (p *profileActions) applyNow(key, name string) {
 
 	go func() {
 		if _, err := apply(); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = errors.New("it no longer exists")
+			}
+
 			m.dispatch(func() {
 				m.reportError(key, fmt.Errorf("apply profile %s: %w", quoted(name), err), m.app.Prefs().NotifyApplyIssues)
 			})

@@ -162,7 +162,9 @@ func (m *MainWindow) onProfilesLoaded(data profileData) {
 
 	// A profile removed behind our back is no longer selected.
 	names, listed := data.names[m.selected]
-	if listed && m.profileName != "" && !slices.Contains(names, m.profileName) {
+	// One being renamed is left to the rename to settle.
+	leaving := m.leaving[profileID{m.selected, m.profileName}] > 0
+	if listed && m.profileName != "" && !leaving && !slices.Contains(names, m.profileName) {
 		m.profileName = ""
 		m.app.SetCurrentProfile(m.selected, "")
 	}

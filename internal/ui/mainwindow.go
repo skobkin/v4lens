@@ -123,7 +123,9 @@ type MainWindow struct {
 	msgIsError      bool
 	// unfinished counts the saves and file changes on their way, which Quit
 	// gives quitWait to finish.
-	unfinished       int
+	unfinished int
+	// leaving holds the profiles with a rename or delete on the way.
+	leaving          map[profileID]int
 	quitting, closed bool
 	quitWait         time.Duration
 }
@@ -140,6 +142,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	m.notify = fa.SendNotification
 	m.msgTTL = messageTTL
 	m.quitWait = quitWait
+	m.leaving = map[profileID]int{}
 	m.windowHidden = true
 
 	m.statusDot = newStatusDot()

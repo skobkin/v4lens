@@ -62,3 +62,26 @@ func TestQuitDoesNotWaitForeverForAFileChange(t *testing.T) {
 
 	r.until("the application quits", func() bool { return app.quits == 1 })
 }
+
+func TestQuitWaitsForAQueuedRename(t *testing.T) {
+	r := threeProfiles(t)
+	app := &quitApp{App: r.m.fa}
+	r.m.fa = app
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.renameTo(t, "Work")
+	r.m.quit()
+
+	if app.quits != 0 {
+		t.Fatal("quit without waiting")
+	}
+
+	release()
+	r.until("the application quits", func() bool { return app.quits == 1 })
+
+	if !r.a.ProfileExists(r.m.selected, "Work") {
+		t.Fatal("not renamed")
+	}
+}

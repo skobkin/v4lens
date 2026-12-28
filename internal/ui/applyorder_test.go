@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -140,8 +141,10 @@ func TestRenameDuringApplyKeepsTheSelection(t *testing.T) {
 	r.m.actions.rename()
 	dialogEntry(t, r.m).SetText("Work")
 	tapButton(t, r.m, "Rename")
-	r.until("renamed", func() bool { return r.shows("Work") })
+	// The rename waits for the apply.
+	r.drain(50 * time.Millisecond)
 	release()
+	r.until("renamed", func() bool { return r.shows("Work") })
 	r.drain(400 * time.Millisecond)
 
 	if got := r.m.profileSel.Selected; got != "Work" || r.a.CurrentProfile(key) != "Work" {
@@ -158,11 +161,104 @@ func TestDeleteDuringApplyDoesNotBringTheProfileBack(t *testing.T) {
 	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
 	r.m.actions.remove()
 	tapButton(t, r.m, "Yes")
-	r.until("deleted", r.listed("P2", "P3"))
+	r.drain(50 * time.Millisecond)
 	release()
+	r.until("deleted", r.listed("P2", "P3"))
 	r.drain(400 * time.Millisecond)
 
 	if got := r.m.profileSel.Selected; got != "" || r.a.CurrentProfile(key) != "" {
 		t.Fatalf("selector %q, current %q", got, r.a.CurrentProfile(key))
+	}
+}
+
+func (r *controlRig) renameTo(t *testing.T, name string) {
+	t.Helper()
+	r.m.actions.rename()
+	dialogEntry(t, r.m).SetText(name)
+	tapButton(t, r.m, "Rename")
+}
+
+func (r *controlRig) deleteSelected(t *testing.T) {
+	t.Helper()
+	r.m.actions.remove()
+	tapButton(t, r.m, "Yes")
+}
+
+// A save under way must not bring the old profile back.
+func TestDeleteAndRenameWaitForARunningSave(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(r *controlRig, t *testing.T)
+		want   []string
+	}{
+		"delete": {change: (*controlRig).deleteSelected, want: []string{"P2", "P3"}},
+		"rename": {
+			change: func(r *controlRig, t *testing.T) { r.renameTo(t, "Work") },
+			want:   []string{"P2", "P3", "Work"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := threeProfiles(t)
+			r.m.profileSel.SetSelected("P1")
+			r.until("P1 applied", func() bool { return r.m.profileState.Text == "Profile matches device" })
+			drag(r.slider(idBright), 75)
+			r.settle()
+
+			held, release := r.cams[0].holdRead(t)
+			r.m.saveBtn.OnTapped()
+			<-held
+			tc.change(r, t)
+			r.drain(100 * time.Millisecond)
+			release()
+			r.until("changed", r.listed(tc.want...))
+			r.drain(300 * time.Millisecond)
+
+			if !r.listed(tc.want...)() || name == "rename" && (r.storedBrightness("Work") != 75 || !r.shows("Work")) {
+				t.Fatalf("options %q, selected %q, Work %d", r.m.profileSel.Options, r.m.profileName, r.storedBrightness("Work"))
+			}
+		})
+	}
+}
+
+func TestRenameOfAQueuedApplyRunsTheApplyFirst(t *testing.T) {
+	r := threeProfiles(t)
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.profileSel.SetSelected("P2")
+	r.renameTo(t, "Work")
+
+	// Its old name is about to go: saving under it would bring it back.
+	r.m.saveBtn.OnTapped()
+
+	if !footerHas(r, `Not saved "P2"`) {
+		t.Errorf("footer %q", r.m.footerMsg.Text)
+	}
+
+	release()
+	r.until("renamed", func() bool { return r.shows("Work") })
+	r.drain(300 * time.Millisecond)
+
+	if r.cams[0].value(idBright) != 62 || dialogs(r.m) != 0 || !r.listed("P1", "P3", "Work")() {
+		t.Fatalf("device %d, %d dialogs, options %q", r.cams[0].value(idBright), dialogs(r.m), r.m.profileSel.Options)
+	}
+}
+
+func TestApplyAskedForAfterADeleteSaysItIsGone(t *testing.T) {
+	r := threeProfiles(t)
+	release := r.cams[0].hold(t)
+
+	r.m.profileSel.SetSelected("P1")
+	r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+	r.m.profileSel.SetSelected("P2")
+	r.deleteSelected(t)
+	// The list still has it until the delete gets its turn.
+	r.m.profileSel.SetSelected("P3")
+	r.m.profileSel.SetSelected("P2")
+	release()
+	r.until("it is reported", func() bool { return dialogs(r.m) > 0 })
+
+	if got := overlayText(r.m); !strings.Contains(got, `"P2"`) || !strings.Contains(got, "no longer exists") {
+		t.Fatalf("dialog %q", got)
 	}
 }
