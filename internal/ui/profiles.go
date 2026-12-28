@@ -23,6 +23,8 @@ type profileActions struct {
 	LookupProfile func() string
 	// OnChange re-renders profile-dependent UI (lists, markers, footer).
 	OnChange func()
+	// Dispatch runs fn on the UI goroutine; nil means fyne.Do.
+	Dispatch func(fn func())
 }
 
 // save stores the device's EFFECTIVE read-back state into the selected
@@ -169,10 +171,15 @@ func (p *profileActions) applyNow(key, name string) {
 		return
 	}
 
+	dispatch := p.Dispatch
+	if dispatch == nil {
+		dispatch = fyne.Do
+	}
+
 	go func() {
 		res, err := p.app.ApplyProfile(key, name)
 
-		fyne.Do(func() {
+		dispatch(func() {
 			if err != nil {
 				dialog.ShowError(err, p.win)
 

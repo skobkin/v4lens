@@ -219,6 +219,7 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		LookupKey:     func() string { return m.selected },
 		LookupProfile: func() string { return m.profileName },
 		OnChange:      m.onProfilesChanged,
+		Dispatch:      m.dispatch,
 	}
 
 	m.format.Lookup = func() string { return m.selected }
