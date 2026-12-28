@@ -66,8 +66,8 @@ type ApplyFinished struct {
 	// reconnect).
 	Automatic bool
 	// Notify says a desktop notification about issues is allowed: never for
-	// a full success, and for automatic applies only when the preference
-	// is on and the device's cooldown has passed.
+	// a full success or with the preference off, and for automatic applies
+	// only once the device's cooldown has passed.
 	Notify bool
 }
 

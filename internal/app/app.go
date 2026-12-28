@@ -631,7 +631,7 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 
 	a.noteCaptureOutcome(key, res.Capture)
 
-	a.bus.Publish(ApplyFinished{Key: key, Result: res, Notify: res.Status != profile.StatusFull})
+	a.bus.Publish(ApplyFinished{Key: key, Result: res, Notify: a.issuesNotifiable(res)})
 	a.refreshSnapshots(key)
 
 	return res, nil
@@ -656,6 +656,7 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	p, err := a.opts.Profiles.Load(key, name)
 	if err != nil {
 		a.log.Warn("default profile unreadable", "device", key, "profile", name, "err", err)
+		a.publishAutomatic(unloadedResult(key, name, err))
 
 		return
 	}
@@ -668,13 +669,37 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
 
-	// Always published, so the UI reflects what happened; only the
-	// notification is gated (no spam on flap loops).
-	notify := res.Status != profile.StatusFull &&
-		a.Prefs().NotifyApplyIssues && a.notifyAllowed(key)
+	a.publishAutomatic(res)
+}
 
-	a.bus.Publish(ApplyFinished{Key: key, Result: res, Automatic: true, Notify: notify})
-	a.refreshSnapshots(key)
+// unloadedResult is the outcome of an apply whose profile could not be read.
+func unloadedResult(key, name string, err error) profile.ApplyResult {
+	reason := fmt.Sprintf("profile %q could not be read: %v", name, err)
+	if errors.Is(err, os.ErrNotExist) {
+		reason = fmt.Sprintf("profile %q no longer exists", name)
+	}
+
+	return profile.ApplyResult{
+		Key:     key,
+		Profile: name,
+		Capture: profile.CaptureOutcome{Status: profile.StepFailed, Reason: reason},
+		Status:  profile.StatusTotalFailure,
+	}
+}
+
+// publishAutomatic publishes the outcome of an automatic apply and refreshes
+// the device. It is always published, so the UI reflects what happened; only
+// the notification is gated (no spam on flap loops).
+func (a *App) publishAutomatic(res profile.ApplyResult) {
+	notify := a.issuesNotifiable(res) && a.notifyAllowed(res.Key)
+
+	a.bus.Publish(ApplyFinished{Key: res.Key, Result: res, Automatic: true, Notify: notify})
+	a.refreshSnapshots(res.Key)
+}
+
+// issuesNotifiable reports whether the user wants to hear about res.
+func (a *App) issuesNotifiable(res profile.ApplyResult) bool {
+	return res.Status != profile.StatusFull && a.Prefs().NotifyApplyIssues
 }
 
 func (a *App) notifyAllowed(key string) bool {

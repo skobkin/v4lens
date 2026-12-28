@@ -534,15 +534,30 @@ func TestApplyIssuesCooldown(t *testing.T) {
 	reconnect()
 	wantNotify("preference off", false)
 
-	// A manual apply is never throttled.
-	if _, err := h.app.ApplyProfile(testKey, "Broken"); err != nil {
+	manual := func(label string, want bool) {
+		t.Helper()
+
+		if _, err := h.app.ApplyProfile(testKey, "Broken"); err != nil {
+			t.Fatal(err)
+		}
+
+		ev, ok := lastOf[ApplyFinished](drainExisting(h.events))
+		if !ok || ev.Automatic || ev.Notify != want {
+			t.Fatalf("%s: manual apply event: %+v", label, ev)
+		}
+	}
+
+	manual("preference off", false)
+
+	prefs.NotifyApplyIssues = true
+
+	if err := h.app.UpdatePrefs(prefs); err != nil {
 		t.Fatal(err)
 	}
 
-	ev, ok := lastOf[ApplyFinished](drainExisting(h.events))
-	if !ok || ev.Automatic || !ev.Notify {
-		t.Fatalf("manual apply event: %+v", ev)
-	}
+	// Never throttled, even right after another notification.
+	manual("first", true)
+	manual("again", true)
 }
 
 func TestPrefsEventsAndDefaults(t *testing.T) {
