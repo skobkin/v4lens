@@ -86,10 +86,21 @@ func (vm *FormatVM) Dirty() bool {
 func (vm *FormatVM) SelectInput(idx uint32) {
 	vm.staged.Input = idx
 	vm.Uncertain = idx != vm.Active.Input
+
+	if vm.Uncertain {
+		return
+	}
+
+	// Back on the active input: drop choices it never reported.
+	spec := vm.formatOf(vm.staged.FourCC)
+	if spec != nil && len(spec.Sizes) > 0 && !supportsSize(spec, vm.staged.Width, vm.staged.Height) {
+		vm.applySizeCap(spec.Sizes[0])
+	}
 }
 
-// SelectFormat stages a pixel format and resets staged size/interval to the
-// first capability of that format (never a made-up combination).
+// SelectFormat stages a pixel format. The staged size is kept when the format
+// supports it, else it moves to the format's first capability (never a made-up
+// combination).
 func (vm *FormatVM) SelectFormat(cc domain.FOURCC) error {
 	if vm.Uncertain {
 		// With another input staged we cannot know valid sizes yet; keep
@@ -112,9 +123,28 @@ func (vm *FormatVM) SelectFormat(cc domain.FOURCC) error {
 		return nil
 	}
 
-	vm.applySizeCap(spec.Sizes[0])
+	if !supportsSize(spec, vm.staged.Width, vm.staged.Height) {
+		vm.applySizeCap(spec.Sizes[0])
+	}
 
 	return nil
+}
+
+func supportsSize(spec *domain.FormatDesc, w, h uint32) bool {
+	for _, s := range spec.Sizes {
+		switch s.Type {
+		case domain.FrameSizeDiscrete:
+			if s.Width == w && s.Height == h {
+				return true
+			}
+		default:
+			if w >= s.MinW && w <= s.MaxW && h >= s.MinH && h <= s.MaxH {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func (vm *FormatVM) formatOf(cc domain.FOURCC) *domain.FormatDesc {
@@ -161,21 +191,10 @@ func (vm *FormatVM) SelectSize(w, h uint32) error {
 		return fmt.Errorf("format %s was not reported by the device", vm.staged.FourCC)
 	}
 
-	for _, s := range spec.Sizes {
-		switch s.Type {
-		case domain.FrameSizeDiscrete:
-			if s.Width == w && s.Height == h {
-				vm.staged.Width, vm.staged.Height = w, h
+	if supportsSize(spec, w, h) {
+		vm.staged.Width, vm.staged.Height = w, h
 
-				return nil
-			}
-		default:
-			if w >= s.MinW && w <= s.MaxW && h >= s.MinH && h <= s.MaxH {
-				vm.staged.Width, vm.staged.Height = w, h
-
-				return nil
-			}
-		}
+		return nil
 	}
 
 	return fmt.Errorf("%dx%d is not a reported size for %s", w, h, vm.staged.FourCC)

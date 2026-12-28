@@ -265,3 +265,40 @@ func TestFPSLabel(t *testing.T) {
 		t.Fatalf("0/0 label = %q", got)
 	}
 }
+
+func TestFormatVMFormatSwitchKeepsSupportedSize(t *testing.T) {
+	inputs, formats, active := testCaps()
+	active.Width, active.Height = 1280, 720
+
+	vm := NewFormatVM(inputs, formats, active, true, nil, nil)
+
+	if err := vm.SelectFormat("NV12"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := vm.SelectFormat("MJPG"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := vm.Staged(); got.Width != 1280 || got.Height != 720 {
+		t.Fatalf("supported size not kept: %dx%d", got.Width, got.Height)
+	}
+}
+
+// A size typed for another input must not survive the switch back.
+func TestFormatVMReturningToActiveInputRevalidatesSize(t *testing.T) {
+	inputs, formats, active := testCaps()
+
+	vm := NewFormatVM(inputs, formats, active, true, nil, nil)
+	vm.SelectInput(1)
+
+	if err := vm.SelectFormat("UYVY"); err != nil {
+		t.Fatal(err)
+	}
+
+	vm.SelectInput(0)
+
+	if got := vm.Staged(); got.Width != 640 || got.Height != 480 {
+		t.Fatalf("staged %dx%d, want a UYVY size", got.Width, got.Height)
+	}
+}

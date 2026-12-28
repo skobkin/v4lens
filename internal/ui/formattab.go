@@ -164,6 +164,17 @@ func (t *FormatTab) rebuild() {
 
 	setEntries(t.wEntry, t.hEntry, vm.Active.Width, vm.Active.Height)
 
+	t.layoutRows()
+	t.loadIntervals()
+	t.refresh()
+}
+
+// layoutRows assembles the card from the widgets the staged format calls for:
+// a resolution picker for discrete sizes, width/height fields for free-form
+// ones.
+func (t *FormatTab) layoutRows() {
+	vm := t.vm
+
 	// Assemble on the shared label column: the frame-rate row exists ONLY
 	// when the device supports configurable frame intervals.
 	row := func(label string, editor fyne.CanvasObject) fyne.CanvasObject {
@@ -179,10 +190,12 @@ func (t *FormatTab) rebuild() {
 		rows = append(rows, row("Resolution", t.sizeSel))
 	}
 
-	rows = append(rows,
-		row("Width", withFixedWidth(80, t.wEntry)),
-		row("Height", withFixedWidth(80, t.hEntry)),
-	)
+	if hasFreeSizes(vm) {
+		rows = append(rows,
+			row("Width", withFixedWidth(80, t.wEntry)),
+			row("Height", withFixedWidth(80, t.hEntry)),
+		)
+	}
 
 	if vm.TimePerFrame {
 		rows = append(rows, row("Frame rate",
@@ -196,9 +209,7 @@ func (t *FormatTab) rebuild() {
 	)
 
 	t.box.Objects = []fyne.CanvasObject{newCard(theme.DocumentIcon(), "Format", rows)}
-
-	t.loadIntervals()
-	t.refresh()
+	t.box.Refresh()
 }
 
 func (t *FormatTab) resetEcho() { t.echo = false }
@@ -215,6 +226,8 @@ func (t *FormatTab) onInputChanged() {
 	}
 
 	t.vm.SelectInput(t.vm.Inputs[idx].Index)
+	t.syncStagedSize()
+	t.layoutRows()
 	t.loadIntervals()
 	t.refresh()
 }
@@ -235,6 +248,7 @@ func (t *FormatTab) onFormatChanged() {
 	}
 
 	t.syncStagedSize()
+	t.layoutRows()
 	t.loadIntervals()
 	t.refresh()
 }
@@ -356,9 +370,15 @@ func (t *FormatTab) syncStagedSize() {
 	defer t.resetEcho()
 	t.echo = true
 
+	// The offered resolutions follow the staged format.
+	t.sizeSel.Options = sizeOptions(t.vm)
+	t.sizeSel.Selected = ""
+
 	if hasDiscrete(t.vm) {
 		t.sizeSel.SetSelected(sizeLabel(staged.Width, staged.Height))
 	}
+
+	t.sizeSel.Refresh()
 
 	setEntries(t.wEntry, t.hEntry, staged.Width, staged.Height)
 }
@@ -638,6 +658,16 @@ func sizeOptions(vm *viewmodel.FormatVM) []string {
 func hasDiscrete(vm *viewmodel.FormatVM) bool {
 	for _, s := range vm.SizeChoices() {
 		if s.Type == domain.FrameSizeDiscrete {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasFreeSizes(vm *viewmodel.FormatVM) bool {
+	for _, s := range vm.SizeChoices() {
+		if s.Type != domain.FrameSizeDiscrete {
 			return true
 		}
 	}
