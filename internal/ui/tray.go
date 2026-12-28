@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 
@@ -199,7 +198,6 @@ func (m *MainWindow) buildTrayApplyOnStartItem() *fyne.MenuItem {
 // showMainWindow raises the main window (tray Open, second-instance
 // activation).
 func (m *MainWindow) showMainWindow() {
-	m.background = false
 	m.windowHidden = false
 	m.win.Show()
 	m.win.RequestFocus()
@@ -217,7 +215,7 @@ func (m *MainWindow) toggleAutostart() {
 
 		m.dispatch(func() {
 			if err != nil {
-				dialog.ShowError(err, m.win)
+				m.reportError("", err, true)
 			}
 
 			m.refreshProfiles()
@@ -233,7 +231,7 @@ func (m *MainWindow) toggleApplyOnStart() {
 
 		m.dispatch(func() {
 			if err != nil {
-				dialog.ShowError(err, m.win)
+				m.reportError("", err, true)
 			}
 
 			m.rebuildTray()

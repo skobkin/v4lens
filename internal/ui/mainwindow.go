@@ -79,15 +79,13 @@ type MainWindow struct {
 	// only) — identical marks are not re-sent to the panel.
 	lastTrayIcon fyne.Resource
 
-	dirs       platform.Dirs
-	background bool // started with --background (main window hidden)
-
-	// windowHidden is true while the main window is hidden (UI goroutine
-	// only): set by onClose and a --background start, cleared whenever the
-	// window is shown. Unlike background it is never cleared by anything
-	// but an actual show, so it tells hidden-window presentation (update
-	// notifications) from visible-window presentation (dialogs).
+	dirs platform.Dirs
+	// windowHidden is true while the main window is not on screen (UI
+	// goroutine only): until it is first shown, and after onClose. It tells
+	// hidden-window presentation (notifications) from visible-window
+	// presentation (dialogs).
 	windowHidden bool
+	notify       func(*fyne.Notification)
 
 	// upd is the update-check and self-update state (D020).
 	upd updateState
@@ -123,6 +121,8 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 	windowTitle := buildinfo.AppName + " " + buildinfo.Version
 	m := &MainWindow{fa: fa, app: a, dirs: dirs, log: log, win: fa.NewWindow(windowTitle)}
 	m.files = new(fileQueue).add
+	m.notify = fa.SendNotification
+	m.windowHidden = true
 
 	m.statusDot = newStatusDot()
 	m.statusText = widget.NewLabel("")
@@ -235,6 +235,9 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		LookupProfile: func() string { return m.profileName },
 		OnChange:      m.onProfilesChanged,
 		Dispatch:      m.dispatch,
+		OnApplyError: func(key string, err error) {
+			m.reportError(key, err, m.app.Prefs().NotifyApplyIssues)
+		},
 	}
 
 	m.format.Lookup = func() string { return m.selected }
@@ -903,66 +906,6 @@ func (m *MainWindow) onFormatSnapshot(ev app.FormatSnapshot) {
 	m.format.SetSnapshot(ev.Inputs, ev.Formats, ev.Active)
 
 	m.updateFooter()
-}
-
-func (m *MainWindow) onApplyFinished(ev app.ApplyFinished) {
-	if m.background {
-		// Window hidden (--background): apply issues surface as desktop
-		// notifications (publication is cooldown-gated upstream); full
-		// successes stay silent. No dialogs while nobody watches.
-		if ev.Result.Status != profile.StatusFull {
-			m.fa.SendNotification(fyne.NewNotification(
-				"V4Lens — "+m.displayName(ev.Key),
-				applySummary(ev.Result),
-			))
-		}
-
-		if ev.Key == m.selected {
-			m.recordApplyMessage(ev)
-			m.updateFooter()
-		}
-
-		return
-	}
-
-	if ev.Key != m.selected {
-		m.refreshProfiles()
-
-		return
-	}
-
-	if ev.Result.Status != profile.StatusTotalFailure {
-		m.profileName = ev.Result.Profile
-		m.syncProfileSelector()
-		m.updateDefaultMark()
-	}
-
-	switch ev.Result.Status {
-	case profile.StatusFull:
-		m.lastMsg = fmt.Sprintf("Profile %q applied.", ev.Result.Profile)
-	case profile.StatusPartial:
-		m.lastMsg = fmt.Sprintf("Profile %q applied with issues.", ev.Result.Profile)
-		showApplyResult(ev.Result, m.win)
-	default:
-		m.lastMsg = fmt.Sprintf("Profile %q apply failed.", ev.Result.Profile)
-		showApplyResult(ev.Result, m.win)
-	}
-
-	m.refreshProfiles()
-	m.updateFooter()
-}
-
-// recordApplyMessage updates the footer message from an apply result
-// without presenting dialogs.
-func (m *MainWindow) recordApplyMessage(ev app.ApplyFinished) {
-	switch ev.Result.Status {
-	case profile.StatusFull:
-		m.lastMsg = fmt.Sprintf("Profile %q applied.", ev.Result.Profile)
-	case profile.StatusPartial:
-		m.lastMsg = fmt.Sprintf("Profile %q applied with issues.", ev.Result.Profile)
-	default:
-		m.lastMsg = fmt.Sprintf("Profile %q apply failed.", ev.Result.Profile)
-	}
 }
 
 // ---- control writes ----

@@ -350,6 +350,7 @@ func newControlRigWith(t *testing.T, beforeStart func(r *controlRig, key string)
 	r.a = a
 	r.m = NewMainWindow(fa, a, platform.ForTest(func(string) string { return root }, 1234), discardLogger())
 	r.m.Dispatch = func(fn func()) { r.q <- fn }
+	r.m.windowHidden = false
 	r.m.format.Dispatch = r.m.Dispatch
 	r.m.Start()
 

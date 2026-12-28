@@ -25,6 +25,8 @@ type profileActions struct {
 	OnChange func()
 	// Dispatch runs fn on the UI goroutine; nil means fyne.Do.
 	Dispatch func(fn func())
+	// OnApplyError reports an apply that could not run.
+	OnApplyError func(key string, err error)
 }
 
 // save stores the device's EFFECTIVE read-back state into the selected
@@ -164,8 +166,8 @@ func (p *profileActions) remove() {
 	}, p.win).Show()
 }
 
-// applyNow applies the selected profile and presents the structured
-// result: full applies refresh silently, issues open the result dialog.
+// applyNow applies a profile. The outcome is presented when ApplyFinished
+// arrives; only an apply that never ran is reported from here.
 func (p *profileActions) applyNow(key, name string) {
 	if key == "" || name == "" {
 		return
@@ -177,36 +179,24 @@ func (p *profileActions) applyNow(key, name string) {
 	}
 
 	go func() {
-		res, err := p.app.ApplyProfile(key, name)
-
-		dispatch(func() {
-			if err != nil {
-				dialog.ShowError(err, p.win)
-
-				return
-			}
-
-			// Full applies surface through the footer/dirty refresh; the
-			// dialog is reserved for issues worth the user's attention.
-			if res.Status != profile.StatusFull {
-				showApplyResult(res, p.win)
-			}
-
-			p.changed()
-		})
+		if _, err := p.app.ApplyProfile(key, name); err != nil {
+			dispatch(func() {
+				p.OnApplyError(key, fmt.Errorf("apply profile %s: %w", quoted(name), err))
+			})
+		}
 	}()
 }
 
 // showApplyResult renders the structured ApplyResult honestly: capture
 // outcome plus every failed/skipped control step (applied steps are
 // summarized by count).
-func showApplyResult(res profile.ApplyResult, win fyne.Window) {
+func showApplyResult(res profile.ApplyResult, camera string, win fyne.Window) {
 	head := widget.NewLabel(applySummary(res))
 	head.TextStyle = fyne.TextStyle{Bold: true}
 
-	content := container.NewVBox(head)
+	content := container.NewVBox(head, widget.NewLabel(camera+" — profile "+quoted(res.Profile)))
 
-	if res.Capture.Attempted {
+	if res.Capture.Attempted || res.Capture.Status == profile.StepFailed {
 		line := "Capture: " + res.Capture.Status.String()
 
 		if res.Capture.Reason != "" {

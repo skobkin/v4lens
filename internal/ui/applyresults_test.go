@@ -1,0 +1,204 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+
+	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/profile"
+)
+
+// notifications records what the window would send to the desktop.
+func notifications(m *MainWindow) *[]*fyne.Notification {
+	var sent []*fyne.Notification
+
+	m.notify = func(n *fyne.Notification) { sent = append(sent, n) }
+
+	return &sent
+}
+
+func dialogs(m *MainWindow) int { return len(m.win.Canvas().Overlays().List()) }
+
+// overlayText joins the labels of the top dialog.
+func overlayText(m *MainWindow) string {
+	var out []string
+
+	for _, o := range m.win.Canvas().Overlays().List() {
+		for _, c := range test.LaidOutObjects(o) {
+			if l, ok := c.(*widget.Label); ok && l.Visible() {
+				out = append(out, l.Text)
+			}
+		}
+	}
+
+	return strings.Join(out, "\n")
+}
+
+func failingCamera(r *controlRig) {
+	r.cams[0].mu.Lock()
+	r.cams[0].refused = 70
+	r.cams[0].mu.Unlock()
+}
+
+// pickDesk selects a profile whose apply the camera refuses.
+func (r *controlRig) pickDesk() {
+	r.t.Helper()
+
+	failingCamera(r)
+	r.save(r.m.selected, brightProfile("Desk", 70))
+	r.m.refreshProfiles()
+	r.until("the profile is listed", func() bool { return len(r.m.profileSel.Options) == 1 })
+}
+
+func TestManualApplyProblemOpensOneDialog(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	sent := notifications(r.m)
+	r.pickDesk()
+
+	r.m.profileSel.SetSelected("Desk")
+	r.until("the result shows", func() bool { return dialogs(r.m) > 0 })
+	r.drain(200 * time.Millisecond)
+
+	if dialogs(r.m) != 1 || len(*sent) != 0 {
+		t.Fatalf("%d dialogs, %d notifications", dialogs(r.m), len(*sent))
+	}
+}
+
+func TestProblemsWhileHiddenAreNotified(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	sent := notifications(r.m)
+	r.pickDesk()
+	r.m.onClose()
+
+	r.m.applyProfileFromTray(r.m.selected, "Desk")
+	r.until("a notification is sent", func() bool { return len(*sent) > 0 })
+	r.drain(200 * time.Millisecond)
+
+	if dialogs(r.m) != 0 || len(*sent) != 1 {
+		t.Fatalf("%d dialogs, %d notifications", dialogs(r.m), len(*sent))
+	}
+
+	if n := (*sent)[0]; n.Title != "V4Lens — Cam A" || !strings.Contains(n.Content, `"Desk"`) {
+		t.Fatalf("notification = %q / %q", n.Title, n.Content)
+	}
+}
+
+func TestAWindowNeverShownCountsAsHidden(t *testing.T) {
+	f := newUIFixture(t)
+
+	m := NewMainWindow(f.window.fa, f.app, f.window.dirs, discardLogger())
+	m.Dispatch, m.files = f.window.Dispatch, f.window.files
+	sent := notifications(m)
+
+	m.onEvent(f.deviceEvent())
+	m.onEvent(app.ApplyFinished{Key: fixtureKey, Result: failedResult(), Notify: true})
+
+	if dialogs(m) != 0 || len(*sent) != 1 {
+		t.Fatalf("%d dialogs, %d notifications", dialogs(m), len(*sent))
+	}
+}
+
+func failedResult() profile.ApplyResult {
+	return profile.ApplyResult{
+		Key: fixtureKey, Profile: "Desk",
+		Capture: profile.CaptureOutcome{Status: profile.StepFailed, Reason: `profile "Desk" no longer exists`},
+		Status:  profile.StatusTotalFailure,
+	}
+}
+
+func TestAutomaticApplyProblemNeverOpensADialog(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hidden, notify bool
+		sent           int
+	}{
+		"visible":       {notify: true},
+		"hidden":        {hidden: true, notify: true, sent: 1},
+		"hidden, muted": {hidden: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newUIFixture(t)
+			m := f.window
+			sent := notifications(m)
+			m.windowHidden = tc.hidden
+
+			m.onEvent(f.deviceEvent())
+			m.onEvent(app.ApplyFinished{Key: fixtureKey, Result: failedResult(), Automatic: true, Notify: tc.notify})
+
+			if dialogs(m) != 0 || len(*sent) != tc.sent {
+				t.Fatalf("%d dialogs, %d notifications", dialogs(m), len(*sent))
+			}
+
+			if !strings.Contains(m.footerMsg.Text, "no longer exists") {
+				t.Fatalf("footer = %q", m.footerMsg.Text)
+			}
+
+			// Nothing was applied, so nothing became the selected profile.
+			if m.profileName != "" {
+				t.Fatalf("selected %q", m.profileName)
+			}
+		})
+	}
+}
+
+func TestManualDialogShowsAnUnattemptedCaptureFailure(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	m.onEvent(f.deviceEvent())
+	m.onEvent(app.ApplyFinished{Key: fixtureKey, Result: failedResult()})
+
+	if text := overlayText(m); !strings.Contains(text, "no longer exists") || !strings.Contains(text, "Synthetic Cam 4K") {
+		t.Fatalf("dialog = %q", text)
+	}
+}
+
+func TestFooterReportsSkippedInactiveControls(t *testing.T) {
+	f := newUIFixture(t)
+	m := f.window
+	m.onEvent(f.deviceEvent())
+
+	inactive := profile.StepOutcome{Status: profile.StepSkipped, Inactive: true}
+	m.onEvent(app.ApplyFinished{Key: fixtureKey, Result: profile.ApplyResult{
+		Key: fixtureKey, Profile: `Стол "1"`, Steps: []profile.StepOutcome{inactive, inactive},
+	}})
+
+	if want := `Profile "Стол "1"" applied, 2 inactive controls skipped.`; m.footerMsg.Text != want || dialogs(m) != 0 {
+		t.Fatalf("footer = %q, want %q", m.footerMsg.Text, want)
+	}
+}
+
+func TestResultOfAnotherCameraNamesIt(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	sent := notifications(r.m)
+
+	r.m.onEvent(app.ApplyFinished{Key: r.keyOf(1), Result: failedResult()})
+
+	if !footerHas(r, "Cam B: ") || dialogs(r.m) != 0 || len(*sent) != 0 {
+		t.Fatalf("footer %q, %d dialogs, %d notifications", r.m.footerMsg.Text, dialogs(r.m), len(*sent))
+	}
+}
+
+func TestApplyErrorFollowsTheManualRule(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	sent := notifications(r.m)
+
+	r.m.actions.applyNow(r.m.selected, "Gone")
+	r.until("the error shows", func() bool { return dialogs(r.m) == 1 })
+	r.m.win.Canvas().Overlays().Remove(r.m.win.Canvas().Overlays().Top())
+
+	if dialogs(r.m) != 0 {
+		t.Fatalf("%d overlays left after closing the dialog", dialogs(r.m))
+	}
+
+	r.m.onClose()
+	r.m.applyProfileFromTray(r.m.selected, "Gone")
+	r.until("a notification is sent", func() bool { return len(*sent) == 1 })
+
+	if dialogs(r.m) != 0 {
+		t.Fatal("a dialog opened on the hidden window")
+	}
+}

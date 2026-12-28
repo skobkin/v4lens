@@ -67,9 +67,6 @@ func Run(
 		m.Show()
 	}
 
-	m.background = background
-	m.windowHidden = background
-
 	finishStartup := m.setupUpdates(executable)
 
 	m.Start()
