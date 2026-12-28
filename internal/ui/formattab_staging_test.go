@@ -603,3 +603,20 @@ func TestFormatTabApplyResultAfterReturningToDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatTabFailedRateQueryShowsNoRate(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60)})
+	r.q.expect()
+
+	r.tab.sizeSel.SetSelected("640×480")
+	r.q.expect()
+
+	if r.tab.fpsSel.Selected != "" {
+		t.Fatalf("picker still shows %q", r.tab.fpsSel.Selected)
+	}
+
+	want := "UYVY 640×480 (input 0) — unapplied\nFrame rates unavailable (no rates); the driver will choose."
+	if r.tab.status.Text != want {
+		t.Fatalf("status = %q, want %q", r.tab.status.Text, want)
+	}
+}

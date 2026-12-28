@@ -634,7 +634,13 @@ func (t *FormatTab) loadIntervals() {
 			// A clean tab shows what the device does, listed or not.
 			fitted := err == nil && t.vm.Dirty() && t.vm.FitInterval(caps)
 
-			t.syncFPSSelection()
+			if err != nil {
+				// No rate will be sent, so none is shown as chosen.
+				t.fpsSel.Selected = ""
+				t.fpsSel.Refresh()
+			} else {
+				t.syncFPSSelection()
+			}
 
 			// Leave an apply's outcome on screen unless there is news.
 			if err != nil || fitted {
@@ -653,6 +659,11 @@ func (t *FormatTab) refresh() {
 	}
 
 	staged := t.vm.Staged()
+
+	if t.ratesErr != nil {
+		staged.Interval = nil
+	}
+
 	stagedDesc := captureDesc(staged)
 
 	var text string
@@ -670,7 +681,7 @@ func (t *FormatTab) refresh() {
 	}
 
 	if t.ratesErr != nil {
-		text += " Frame rates unavailable (" + t.ratesErr.Error() + "); the driver will choose."
+		text += "\nFrame rates unavailable (" + t.ratesErr.Error() + "); the driver will choose."
 	}
 
 	if t.applying[t.key] {
