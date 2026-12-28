@@ -27,6 +27,7 @@ type ControlPanel struct {
 	hooks Hooks
 	// canvas holds the focus that removed rows must give up; may be nil.
 	canvas fyne.Canvas
+	sink   *focusSink
 	// disconnected disables every row; the values stay readable.
 	disconnected bool
 	// descs are the shown controls, for replaying their state.
@@ -119,7 +120,7 @@ func (p *ControlPanel) ShowMessage(message string) {
 // clear detaches and removes all rows.
 func (p *ControlPanel) clear() {
 	for _, r := range p.renderers {
-		r.Detach(p.canvas)
+		r.Detach(p.canvas, p.sink)
 	}
 
 	p.renderers = map[uint32]ControlRenderer{}

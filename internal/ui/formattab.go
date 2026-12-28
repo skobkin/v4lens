@@ -43,6 +43,7 @@ type FormatTab struct {
 	unavailable bool
 
 	win      fyne.Window
+	sink     *focusSink
 	box      *fyne.Container
 	scroller fyne.CanvasObject // nil when constructed directly in tests
 	empty    *widget.Label
@@ -207,8 +208,8 @@ func (t *FormatTab) releaseEntries() {
 
 		e.OnSubmitted, e.restore = func(string) {}, nil
 
-		if t.win != nil && t.win.Canvas().Focused() == fyne.Focusable(e) {
-			t.win.Canvas().Unfocus()
+		if t.win != nil {
+			releaseFocus(t.win.Canvas(), t.sink, []fyne.Focusable{e})
 		}
 	}
 

@@ -212,7 +212,14 @@ func NewMainWindow(fa fyne.App, a *app.App, dirs platform.Dirs, log *slog.Logger
 		actions,
 	)
 
-	m.win.SetContent(container.NewBorder(bar, m.footerBar, nil, nil, m.tabs))
+	sink := newFocusSink()
+	m.format.sink = sink
+
+	for _, p := range m.panels() {
+		p.sink = sink
+	}
+
+	m.win.SetContent(container.NewStack(container.NewBorder(bar, m.footerBar, nil, nil, m.tabs), sink))
 	m.win.Resize(fyne.NewSize(880, 640))
 
 	m.actions = &profileActions{

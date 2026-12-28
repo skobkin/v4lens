@@ -7,7 +7,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -110,7 +109,7 @@ type ControlRenderer interface {
 	SetDisabled(disabled bool, reason string)
 	// Detach ends the row's life: it gives up the keyboard focus it holds
 	// on canvas and writes nothing from then on.
-	Detach(canvas fyne.Canvas)
+	Detach(canvas fyne.Canvas, sink *focusSink)
 }
 
 // newControlRenderer builds the renderer for one descriptor; values may be
@@ -209,19 +208,18 @@ func (r *baseRenderer) Update(v *domain.ControlValue, unsettled bool) {
 	r.render()
 }
 
-func (r *baseRenderer) Detach(canvas fyne.Canvas) {
+func (r *baseRenderer) Detach(canvas fyne.Canvas, sink *focusSink) {
 	// Before the focus goes: losing it commits what was typed.
 	r.detached = true
 
-	if canvas != nil && slices.Contains(r.focusable, canvas.Focused()) {
-		canvas.Unfocus()
-	}
+	releaseFocus(canvas, sink, r.focusable)
 }
 
 func (r *baseRenderer) SetDisabled(disabled bool, reason string) {
-	// A disabled slider never reports the release.
-	if disabled {
+	// A disabled slider never reports the release: show the value again.
+	if disabled && r.dragging {
 		r.dragging = false
+		r.render()
 	}
 
 	r.reason.SetText(reason)
@@ -317,6 +315,10 @@ func buildBoolean(r *baseRenderer) fyne.CanvasObject {
 		if r.echo {
 			return
 		}
+
+		// A value is entered now; a write-only one is never read back.
+		c.Partial, c.Text = false, ""
+		c.Refresh()
 
 		r.commit(domain.NewBoolValue(r.desc.ID, on))
 	}
@@ -423,7 +425,7 @@ func buildBitmask(r *baseRenderer) fyne.CanvasObject {
 
 		v, err := strconv.ParseInt(strings.TrimSpace(s), 0, 64)
 		if err != nil {
-			show(r.value.Int)
+			r.render()
 
 			return
 		}
@@ -470,14 +472,14 @@ func buildIntegerSlider(r *baseRenderer) fyne.CanvasObject {
 
 		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 		if err != nil {
-			setEntry(int64(slider.Value))
+			r.render()
 
 			return
 		}
 
 		norm, err := viewmodel.NormalizeNumeric(v, r.desc.Min, r.desc.Max, r.desc.Step)
 		if err != nil {
-			setEntry(int64(slider.Value))
+			r.render()
 
 			return
 		}
@@ -556,14 +558,14 @@ func buildIntegerEntry(r *baseRenderer) fyne.CanvasObject {
 
 		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 		if err != nil {
-			show(r.value.Int)
+			r.render()
 
 			return
 		}
 
 		norm, err := viewmodel.NormalizeNumeric(v, r.desc.Min, r.desc.Max, r.desc.Step)
 		if err != nil {
-			show(r.value.Int)
+			r.render()
 
 			return
 		}
