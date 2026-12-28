@@ -228,3 +228,60 @@ func TestPreviewPressedAgainRestartsFailedPreview(t *testing.T) {
 	m.previewDevice(fixtureKey)
 	r.waitOpen(t)
 }
+
+// slowStop holds the release of a stream until the test lets it go.
+type slowStop struct {
+	idleStream
+	release chan struct{}
+}
+
+func (s slowStop) Stop() error {
+	<-s.release
+
+	return nil
+}
+
+// The capture config is only meaningful once our previous stream is gone: an
+// apply meanwhile finds no pipeline to suspend.
+func TestPreviewReadsConfigAfterOldStreamReleased(t *testing.T) {
+	newTestEnv(t)
+
+	release, opened := make(chan struct{}), make(chan struct{}, 4)
+	mgr := preview.NewManager(func(context.Context, string, device.StreamConfig) (device.Stream, error) {
+		opened <- struct{}{}
+
+		return slowStop{idleStream{frames: make(chan domain.Frame), errs: make(chan error)}, release}, nil
+	}, discardLogger())
+	t.Cleanup(mgr.StopAll)
+
+	if err := mgr.PipelineFor(fixtureKey).Start(context.Background(), domain.CaptureConfig{FourCC: "UYVY", Width: 4, Height: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	<-opened
+	mgr.StopKeyAsync(fixtureKey)
+
+	read := make(chan struct{}, 1)
+	w := NewPreviewWindow(test.NewApp(), mgr, func(ctx context.Context, key string) (domain.CaptureConfig, error) {
+		read <- struct{}{}
+
+		return uyvyActive(ctx, key)
+	}, discardLogger())
+	w.Dispatch = func(func()) {}
+
+	w.Show(fixtureKey)
+
+	select {
+	case <-read:
+		t.Error("config read while the old stream was still being released")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	select {
+	case <-opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the new stream was not opened")
+	}
+}

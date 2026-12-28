@@ -198,17 +198,18 @@ func (w *PreviewWindow) retryIfFailed() {
 // start resolves the effective capture config and starts the pipeline.
 // Runs on its own goroutine (never the UI thread).
 func (w *PreviewWindow) start(key string) {
+	// A previous window for this device may still be releasing the stream
+	// (closed moments ago): opening it now would report our own leftover as
+	// "Device busy", and a format apply meanwhile finds nothing to suspend,
+	// so the config is only read afterwards.
+	w.mgr.WaitStopped(key)
+
 	cfg, err := w.active(context.Background(), key)
 	if err != nil {
 		w.dispatch(func() { w.setFailure(err) })
 
 		return
 	}
-
-	// A previous window for this device may still be releasing the stream
-	// (closed moments ago); opening it now would report our own leftover
-	// stream as "Device busy".
-	w.mgr.WaitStopped(key)
 
 	p, err := w.startPipeline(key, cfg)
 	if err != nil {
