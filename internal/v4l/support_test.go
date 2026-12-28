@@ -93,3 +93,38 @@ func TestCaptureConfigWithoutInputOrParm(t *testing.T) {
 		t.Fatalf("applied config = %+v, %v", got, err)
 	}
 }
+
+func TestStringWriteIsNulTerminated(t *testing.T) {
+	var sent []byte
+
+	fakeKernel(t, unix.ENOTTY, map[uint32]func(unsafe.Pointer){
+		ReqsOf().SExtCtrls: func(arg unsafe.Pointer) {
+			ctl := (*v4l2ExtControl)((*v4l2ExtControls)(arg).Controls)
+			ptr := *(**byte)(unsafe.Pointer(&ctl.VLo))
+			sent = append([]byte(nil), unsafe.Slice(ptr, ctl.Size)...)
+		},
+	})
+
+	d := domain.ControlDescriptor{ID: 1, Type: domain.TypeString, ElemSize: 33, Elems: 1}
+
+	for _, text := range []string{"", "abc"} {
+		sent = nil
+
+		if _, err := WriteControl(0, d, domain.NewStringValue(1, text)); err != nil {
+			t.Fatal(err)
+		}
+
+		if string(sent) != text+"\x00" {
+			t.Errorf("write %q sent %q", text, sent)
+		}
+	}
+}
+
+func TestStringReadWithZeroSize(t *testing.T) {
+	fakeKernel(t, unix.ENOTTY, map[uint32]func(unsafe.Pointer){ReqsOf().GExtCtrls: func(unsafe.Pointer) {}})
+
+	v, _, err := ReadControl(0, domain.ControlDescriptor{ID: 1, Type: domain.TypeString, Elems: 1})
+	if err != nil || v.Str != "" {
+		t.Fatalf("read = %+v, %v", v, err)
+	}
+}

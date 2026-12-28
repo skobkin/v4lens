@@ -215,7 +215,7 @@ func ReadControl(fd uintptr, d domain.ControlDescriptor) (domain.ControlValue, d
 	case domain.TypeString:
 		// String read-back requires a payload buffer sized via QUERYCTRL
 		// (elem_size*elems); MVP reads strings through a bounded buffer.
-		buf := make([]byte, d.ElemSize*d.Elems)
+		buf := make([]byte, max(d.ElemSize*d.Elems, 1))
 		val, err = extControlString(fd, d.ID, buf)
 
 		if err == nil {
@@ -290,7 +290,9 @@ func WriteControl(fd uintptr, d domain.ControlDescriptor, v domain.ControlValue)
 
 		err = setExtControlValue(fd, d.ID, b, nil)
 	case domain.TypeString:
-		err = setExtControlValue(fd, d.ID, 0, []byte(v.Str))
+		// The kernel expects the terminator, which also keeps an empty
+		// string a non-empty payload.
+		err = setExtControlValue(fd, d.ID, 0, append([]byte(v.Str), 0))
 	default:
 		err = setExtControlValue(fd, d.ID, v.Int, nil)
 	}
