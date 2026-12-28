@@ -600,9 +600,10 @@ func (b *Backend) OpenStream(_ context.Context, cfg device.StreamConfig) (device
 	}
 
 	s := &Stream{
-		frames: make(chan domain.Frame, 4),
-		errCh:  make(chan error, 1),
-		stopCh: make(chan struct{}),
+		frames:   make(chan domain.Frame, 4),
+		errCh:    make(chan error, 1),
+		stopCh:   make(chan struct{}),
+		produced: make(chan struct{}),
 		layout: domain.FrameLayout{
 			BufferType:   domain.BufferTypeVideoCapture,
 			FourCC:       cfg.Capture.FourCC,
@@ -678,11 +679,19 @@ type Stream struct {
 	onStop   func()
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	// produced is closed once the producer is gone and frames is closed.
+	produced chan struct{}
 }
 
 func (s *Stream) produce(interval time.Duration, seq *uint32, mu *sync.Mutex, bytes func() int) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
+	// Only the sender may close frames.
+	defer func() {
+		close(s.frames)
+		close(s.produced)
+	}()
 
 	for {
 		select {
@@ -731,7 +740,7 @@ func (s *Stream) Err() <-chan error {
 func (s *Stream) Stop() error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
-		close(s.frames)
+		<-s.produced
 		close(s.errCh)
 
 		if s.onStop != nil {
