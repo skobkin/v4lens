@@ -197,6 +197,13 @@ func (s *Store) Exists(key, name string) bool {
 	return err == nil && found
 }
 
+// Replaces reports whether saving name would overwrite a stored profile.
+func (s *Store) Replaces(key, name string) bool {
+	_, found, err := s.ownPath(key, name)
+
+	return err == nil && found
+}
+
 // SameProfile reports whether both names lead to one stored file.
 func (s *Store) SameProfile(key, a, b string) bool {
 	pa, foundA, errA := s.find(key, a)

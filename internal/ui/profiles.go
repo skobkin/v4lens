@@ -54,7 +54,7 @@ func (p *profileActions) saveAs() {
 
 	p.askName("Save profile as…", "Save", "", "", func(name string) {
 		m.files(func() {
-			exists := m.app.ProfileExists(key, name)
+			exists := m.app.SaveReplaces(key, name)
 
 			m.dispatch(func() {
 				write := func() { p.write(key, name, true) }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -242,4 +243,33 @@ func TestSaveNamesWhatCouldNotBeRead(t *testing.T) {
 	r.until("the save is reported", func() bool {
 		return footerHas(r, `Saved "Desk"; could not read: capture format (any previous values kept)`)
 	})
+}
+
+func TestSaveAsBesideAnOldSpellingDoesNotAskToReplace(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"))
+	key := r.m.selected
+	r.save(key, brightProfile("Video-calls", 70))
+
+	// An earlier version wrote this file name for a name with a space.
+	path, err := r.store.Path(key, "Video-calls")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // test file
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := strings.Replace(string(data), "name: Video-calls", "name: Video calls", 1)
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil { //nolint:gosec // test file
+		t.Fatal(err)
+	}
+
+	r.saveAsName("Video calls")
+	r.until("saved without a question", func() bool { return r.shows("Video calls") })
+
+	if r.storedBrightness("Video calls") != 50 || r.storedBrightness("Video-calls") != 70 {
+		t.Fatalf("new %d, old %d", r.storedBrightness("Video calls"), r.storedBrightness("Video-calls"))
+	}
 }

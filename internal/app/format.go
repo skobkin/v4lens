@@ -294,6 +294,11 @@ func (a *App) ProfileExists(key, name string) bool {
 	return a.opts.Profiles.Exists(key, name)
 }
 
+// SaveReplaces reports whether saving name would overwrite a stored profile.
+func (a *App) SaveReplaces(key, name string) bool {
+	return a.opts.Profiles.Replaces(key, name)
+}
+
 // ValidateProfileName tells why name cannot be used for a new profile, for
 // immediate feedback; errors wrap profile.ErrInvalidName.
 func (a *App) ValidateProfileName(name string) error {
