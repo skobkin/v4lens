@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
@@ -118,8 +120,10 @@ func (p *PreferencesWindow) autostartRead(enabled bool) {
 func (p *PreferencesWindow) apply() {
 	m := p.m
 
-	// An entry not yet read is left alone.
-	writeEntry, wantEntry := !p.startWithSystem.Disabled(), p.startWithSystem.Checked
+	// An entry not yet read is left alone, and so is one whose state the user
+	// did not change: it may have been edited by hand.
+	wantEntry := p.startWithSystem.Checked
+	writeEntry := !p.startWithSystem.Disabled() && wantEntry != p.autostart
 	applyOnStart, notify := p.applyOnStart.Checked, p.notifyIssues.Checked
 	toFile, checkUpdates := p.logToFile.Checked, p.checkUpdates.Checked
 	level := p.logLevel.Selected
@@ -155,17 +159,22 @@ func (p *PreferencesWindow) apply() {
 				p.autostart = enabled
 			}
 
-			switch {
-			case saveErr != nil:
+			if saveErr != nil {
 				p.applyBtn.Importance = widget.DangerImportance
 				p.applyBtn.SetText("Save failed")
-				dialog.ShowError(saveErr, p.win)
-			case entryErr != nil:
-				p.startWithSystem.SetChecked(enabled)
-				dialog.ShowError(entryErr, p.win)
-			default:
-				p.win.Close()
 			}
+
+			if entryErr != nil {
+				p.startWithSystem.SetChecked(enabled)
+			}
+
+			if err := errors.Join(entryErr, saveErr); err != nil {
+				dialog.ShowError(err, p.win)
+
+				return
+			}
+
+			p.win.Close()
 		})
 	})
 }
