@@ -95,11 +95,17 @@ func (m *MainWindow) sendNotification(key, text string) {
 // reportError shows a failure where it can be seen: a dialog, or while the
 // window is hidden a notification if mayNotify.
 func (m *MainWindow) reportError(key string, err error, mayNotify bool) {
-	m.setError(err.Error())
+	// The notification's title names the camera; here the text has to.
+	shown := err
+	if key != "" && key != m.selected {
+		shown = fmt.Errorf("%s: %w", m.displayName(key), err)
+	}
+
+	m.setError(shown.Error())
 
 	switch {
 	case !m.windowHidden:
-		dialog.ShowError(err, m.win)
+		dialog.ShowError(shown, m.win)
 	case mayNotify:
 		m.sendNotification(key, err.Error())
 	}

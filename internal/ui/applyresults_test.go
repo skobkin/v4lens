@@ -255,3 +255,20 @@ func TestAFormatApplyFailureWhileHiddenIsNotified(t *testing.T) {
 		t.Fatalf("%d dialogs, %q", dialogs(r.m), (*sent)[0].Content)
 	}
 }
+
+func TestAReportedErrorNamesAnotherCamera(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+
+	r.m.reportError(r.keyOf(1), errInjected, false)
+
+	want := "Cam B: " + errInjected.Error()
+	if r.m.footerMsg.Text != want || !strings.Contains(strings.ToLower(overlayText(r.m)), strings.ToLower(want)) {
+		t.Fatalf("footer %q, dialog %q", r.m.footerMsg.Text, overlayText(r.m))
+	}
+
+	r.m.reportError(r.keyOf(0), errInjected, false)
+
+	if got := r.m.footerMsg.Text; got != errInjected.Error() {
+		t.Fatalf("footer %q for the selected camera", got)
+	}
+}
