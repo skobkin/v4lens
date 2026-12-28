@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"git.skobk.in/skobkin/v4lens/internal/app"
+	"git.skobk.in/skobkin/v4lens/internal/config"
 	"git.skobk.in/skobkin/v4lens/internal/platform"
 	"git.skobk.in/skobkin/v4lens/internal/resources"
 )
@@ -225,9 +226,7 @@ func (m *MainWindow) toggleApplyOnStart() {
 	m.updateFooter()
 
 	m.files(func() {
-		prefs := m.app.Prefs()
-		prefs.ApplyOnStart = !prefs.ApplyOnStart
-		err := m.app.UpdatePrefs(prefs)
+		err := m.app.ChangePrefs(func(prefs *config.Prefs) { prefs.ApplyOnStart = !prefs.ApplyOnStart })
 
 		m.dispatch(func() {
 			if err != nil {

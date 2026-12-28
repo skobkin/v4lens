@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
+	"git.skobk.in/skobkin/v4lens/internal/config"
 	"git.skobk.in/skobkin/v4lens/internal/platform"
 )
 
@@ -138,17 +139,16 @@ func (p *PreferencesWindow) apply() {
 
 		enabled := platform.AutostartEnabled(m.dirs)
 
-		prefs := m.app.Prefs()
-		prefs.ApplyOnStart = applyOnStart
-		prefs.NotifyApplyIssues = notify
-		prefs.LogToFile = toFile
-		prefs.CheckUpdates = checkUpdates
+		saveErr := m.app.ChangePrefs(func(prefs *config.Prefs) {
+			prefs.ApplyOnStart = applyOnStart
+			prefs.NotifyApplyIssues = notify
+			prefs.LogToFile = toFile
+			prefs.CheckUpdates = checkUpdates
 
-		if level != "" {
-			prefs.LogLevel = level
-		}
-
-		saveErr := m.app.UpdatePrefs(prefs)
+			if level != "" {
+				prefs.LogLevel = level
+			}
+		})
 
 		m.dispatch(func() {
 			defer end()

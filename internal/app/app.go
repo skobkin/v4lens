@@ -105,6 +105,11 @@ type App struct {
 	// counter for all sessions, so a reconnect never goes back.
 	seq atomic.Uint64
 
+	// prefsMu serializes preference changes from reading to storing them, so
+	// that none is lost and the file ends with the latest. Lock order: prefsMu,
+	// then mu.
+	prefsMu sync.Mutex
+
 	mu      sync.Mutex
 	devices map[string]*devEntry
 	// openFailed (by device key) and unclassified (from the scanner) are
@@ -987,37 +992,36 @@ func (a *App) DefaultProfile(key string) string {
 // SetDefaultProfile sets (or clears with "") the device default and
 // persists the preference.
 func (a *App) SetDefaultProfile(key, name string) error {
-	a.mu.Lock()
+	return a.ChangePrefs(func(prefs *config.Prefs) {
+		if prefs.Defaults == nil {
+			prefs.Defaults = map[string]string{}
+		}
 
-	if a.prefs.Defaults == nil {
-		a.prefs.Defaults = map[string]string{}
-	}
-
-	if name == "" {
-		delete(a.prefs.Defaults, key)
-	} else {
-		a.prefs.Defaults[key] = name
-	}
-
-	prefs := clonePrefs(a.prefs)
-	a.mu.Unlock()
-
-	if err := a.opts.Config.Save(prefs); err != nil {
-		return err
-	}
-
-	a.bus.Publish(PrefsChanged{Prefs: prefs})
-
-	return nil
+		if name == "" {
+			delete(prefs.Defaults, key)
+		} else {
+			prefs.Defaults[key] = name
+		}
+	})
 }
 
 // UpdatePrefs replaces the preferences and persists them.
 func (a *App) UpdatePrefs(prefs config.Prefs) error {
+	return a.ChangePrefs(func(p *config.Prefs) { *p = clonePrefs(prefs) })
+}
+
+// ChangePrefs edits the preferences and persists them. Changes made at the
+// same time from several goroutines are applied one after the other.
+func (a *App) ChangePrefs(change func(prefs *config.Prefs)) error {
+	a.prefsMu.Lock()
+	defer a.prefsMu.Unlock()
+
+	prefs := a.Prefs()
+	change(&prefs)
+
 	a.mu.Lock()
 	a.prefs = clonePrefs(prefs)
 	a.mu.Unlock()
-
-	prefs = clonePrefs(prefs)
 
 	if err := a.opts.Config.Save(prefs); err != nil {
 		return err
