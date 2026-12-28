@@ -51,6 +51,14 @@ type SnapshotFailed struct {
 type ApplyFinished struct {
 	Key    string
 	Result profile.ApplyResult
+
+	// Automatic marks an apply nobody asked for just now (startup or
+	// reconnect).
+	Automatic bool
+	// Notify says a desktop notification about issues is allowed: never for
+	// a full success, and for automatic applies only when the preference
+	// is on and the device's cooldown has passed.
+	Notify bool
 }
 
 // PreviewState announces preview lifecycle changes for one device

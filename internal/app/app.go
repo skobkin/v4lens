@@ -24,8 +24,8 @@ const DefaultScanInterval = 2 * time.Second
 // the monitor performs no device I/O, only a /proc scan.
 const DefaultStatusInterval = 2 * time.Second
 
-// DefaultNotifyCooldown is the per-device minimum spacing between repeated
-// apply-issue publications, so persistent failures cannot spam.
+// DefaultNotifyCooldown is the per-device minimum spacing between allowed
+// apply-issue notifications, so persistent failures cannot spam.
 const DefaultNotifyCooldown = time.Minute
 
 // StreamActivity reports which device keys V4Lens's preview pipelines
@@ -540,16 +540,15 @@ func (a *App) ApplyProfile(key, name string) (profile.ApplyResult, error) {
 
 	a.noteCaptureOutcome(key, res.Capture)
 
-	a.bus.Publish(ApplyFinished{Key: key, Result: res})
+	a.bus.Publish(ApplyFinished{Key: key, Result: res, Notify: res.Status != profile.StatusFull})
 	a.refreshSnapshots(key)
 
 	return res, nil
 }
 
 // applyDefaultProfile runs the one-shot default-profile application used by
-// both startup (apply-on-start) and reconnects. Failures surface through
-// ApplyFinished gated by the notification preference and the per-key
-// cooldown.
+// both startup (apply-on-start) and reconnects. The outcome is published as
+// ApplyFinished, marked automatic.
 func (a *App) applyDefaultProfile(key, cause string) {
 	name, ok := a.Prefs().Defaults[key]
 	if !ok || name == "" {
@@ -578,20 +577,12 @@ func (a *App) applyDefaultProfile(key, cause string) {
 	a.log.Log(context.Background(), levelFor(res), "default profile applied",
 		"device", key, "profile", name, "cause", cause, "status", res.Status.String())
 
-	if res.Status == profile.StatusFull {
-		a.bus.Publish(ApplyFinished{Key: key, Result: res})
-		a.refreshSnapshots(key)
+	// Always published, so the UI reflects what happened; only the
+	// notification is gated (no spam on flap loops).
+	notify := res.Status != profile.StatusFull &&
+		a.Prefs().NotifyApplyIssues && a.notifyAllowed(key)
 
-		return
-	}
-
-	// Issues: publish through the notification path only when enabled and
-	// outside the cooldown; otherwise log only (no spam on flap loops).
-	if !a.Prefs().NotifyApplyIssues || !a.notifyAllowed(key) {
-		return
-	}
-
-	a.bus.Publish(ApplyFinished{Key: key, Result: res})
+	a.bus.Publish(ApplyFinished{Key: key, Result: res, Automatic: true, Notify: notify})
 	a.refreshSnapshots(key)
 }
 

@@ -484,29 +484,64 @@ func TestApplyIssuesCooldown(t *testing.T) {
 		h.app.onScanEvent(device.DeviceEvent{Kind: kinds[kind], Identity: identityFor(testKey)})
 	}
 
-	// Apply #1 (issues): published — the first notification is allowed.
-	scan(initialEv)
+	// Every automatic apply is published; only the notification is gated.
+	wantNotify := func(label string, want bool) {
+		t.Helper()
 
-	if n := countKind[ApplyFinished](drainExisting(h.events)); n != 1 {
-		t.Fatalf("first issue apply published %d events, want 1", n)
+		events := drainExisting(h.events)
+
+		ev, ok := lastOf[ApplyFinished](events)
+		if !ok || countKind[ApplyFinished](events) != 1 {
+			t.Fatalf("%s: want exactly one ApplyFinished, got %+v", label, events)
+		}
+
+		if !ev.Automatic || ev.Notify != want {
+			t.Fatalf("%s: automatic=%v notify=%v, want notify=%v", label, ev.Automatic, ev.Notify, want)
+		}
+
+		if countKind[ControlsSnapshot](events) == 0 {
+			t.Fatalf("%s: no refresh", label)
+		}
 	}
+
+	reconnect := func() {
+		scan(removedEv)
+		scan(reconnectedEv)
+	}
+
+	// Apply #1 (issues): the first notification is allowed.
+	scan(initialEv)
+	wantNotify("first", true)
 
 	// Apply #2 immediately after: suppressed by the cooldown.
-	scan(removedEv)
-	scan(reconnectedEv)
+	reconnect()
+	wantNotify("within cooldown", false)
 
-	if n := countKind[ApplyFinished](drainExisting(h.events)); n != 0 {
-		t.Fatalf("second issue apply leaked past cooldown: %d events", n)
+	// Apply #3 after the cooldown expires: allowed again.
+	time.Sleep(60 * time.Millisecond)
+	reconnect()
+	wantNotify("after cooldown", true)
+
+	// The preference turns notifications off altogether.
+	prefs = h.app.Prefs()
+	prefs.NotifyApplyIssues = false
+
+	if err := h.app.UpdatePrefs(prefs); err != nil {
+		t.Fatal(err)
 	}
 
-	// Apply #3 after the cooldown expires: published again.
 	time.Sleep(60 * time.Millisecond)
+	reconnect()
+	wantNotify("preference off", false)
 
-	scan(removedEv)
-	scan(reconnectedEv)
+	// A manual apply is never throttled.
+	if _, err := h.app.ApplyProfile(testKey, "Broken"); err != nil {
+		t.Fatal(err)
+	}
 
-	if n := countKind[ApplyFinished](drainExisting(h.events)); n != 1 {
-		t.Fatalf("third issue apply published %d events, want 1", n)
+	ev, ok := lastOf[ApplyFinished](drainExisting(h.events))
+	if !ok || ev.Automatic || !ev.Notify {
+		t.Fatalf("manual apply event: %+v", ev)
 	}
 }
 
