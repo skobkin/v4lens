@@ -83,8 +83,10 @@ type FormatTab struct {
 	// the tap on Apply that took the focus must not send something else in
 	// its place.
 	rejected bool
-	// note says how a typed rate was changed; it stays until another choice.
+	// note says how a typed rate was changed; it stays while noteRate, the
+	// rate it names, is the staged one.
 	note      string
+	noteRate  domain.FrameInterval
 	status    *widget.Label
 	current   *widget.Label
 	applyBtn  *widget.Button
@@ -495,6 +497,7 @@ func (t *FormatTab) onFPSEntry(s string) {
 	if hasRange(t.caps) && t.vm.FitInterval(t.caps) {
 		t.note = fmt.Sprintf("%s is not supported; using %s.",
 			viewmodel.FPSLabel(iv), viewmodel.FPSLabel(*t.vm.Staged().Interval))
+		t.noteRate = *t.vm.Staged().Interval
 		t.refresh()
 		t.syncFPSSelection()
 	}
@@ -873,6 +876,12 @@ func (t *FormatTab) refresh() {
 
 // noted appends the note about a changed rate to a status line.
 func (t *FormatTab) noted(status string) string {
+	if t.note != "" && t.vm != nil {
+		if iv := t.vm.Staged().Interval; iv == nil || !viewmodel.SameRate(*iv, t.noteRate) {
+			t.note = ""
+		}
+	}
+
 	if t.note == "" {
 		return status
 	}

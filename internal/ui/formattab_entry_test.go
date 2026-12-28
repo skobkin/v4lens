@@ -344,3 +344,29 @@ func TestFormatTabSaysWhenARateWasClamped(t *testing.T) {
 		t.Fatalf("status after another choice = %q", r.tab.status.Text)
 	}
 }
+
+func TestFormatTabForgetsTheClampNoteWhenTheRateMovesOn(t *testing.T) {
+	stepwise := []domain.IntervalCap{{
+		Type: domain.IntervalStepwise,
+		Min:  domain.FrameInterval{Num: 1, Den: 60}, Max: domain.FrameInterval{Num: 1, Den: 5},
+		Step: domain.FrameInterval{Num: 1, Den: 60},
+	}}
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: stepwise})
+	r.q.expect()
+
+	r.tab.fpsEntry.SetText("500")
+	r.tab.fpsEntry.OnSubmitted("500")
+	r.tab.applyBtn.OnTapped()
+	<-r.applied
+	r.q.expect()
+
+	// Something else, such as a profile, sets another rate.
+	active := activeUYVY()
+	active.Interval = &domain.FrameInterval{Num: 1, Den: 30}
+	r.tab.SetSnapshot(oneInput, twoFormats, active)
+	r.q.expect()
+
+	if contains(r.tab.status.Text, "500 fps") {
+		t.Fatalf("status = %q, want the note gone", r.tab.status.Text)
+	}
+}
