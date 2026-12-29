@@ -3,6 +3,7 @@ package preview_test
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,5 +105,93 @@ func TestApplyCaptureWhilePreviewOpens(t *testing.T) {
 
 	if got.Width != want.Width || got.Height != want.Height {
 		t.Fatalf("active = %dx%d, want %dx%d", got.Width, got.Height, want.Width, want.Height)
+	}
+}
+
+// Applying by hand restarts a failed preview even when the camera already has
+// the wanted format; an automatic apply leaves it alone.
+func TestApplyOfMatchingCaptureRestartsFailedPreview(t *testing.T) {
+	cfg := domain.CaptureConfig{FourCC: "UYVY", Width: 640, Height: 480}
+
+	for name, manual := range map[string]bool{"manual": true, "automatic": false} {
+		t.Run(name, func(t *testing.T) {
+			b := &lockedBackend{Backend: fakebackend.New(fakebackend.Options{
+				Caps: domain.CaptureCaps{SinglePlanar: true},
+				Formats: []fakebackend.FormatSpec{{FourCC: "UYVY", Sizes: []domain.FrameSize{
+					{Type: domain.FrameSizeDiscrete, Width: 640, Height: 480},
+				}}},
+				Active: cfg,
+			})}
+
+			sess := device.NewSession(b, nil)
+			defer sess.Stop()
+
+			var busy atomic.Bool
+
+			busy.Store(true)
+
+			m := preview.NewManager(func(ctx context.Context, _ string, sc device.StreamConfig) (device.Stream, error) {
+				if busy.Load() {
+					return nil, domain.ErrBusy
+				}
+
+				return b.OpenStream(ctx, sc)
+			}, nil)
+			defer m.StopAll()
+
+			p := m.PipelineFor("cam")
+			if err := p.Start(context.Background(), cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			waitState(t, p, preview.StateBusy)
+			busy.Store(false) // the other application is gone
+
+			mut, err := sess.BeginMutation(context.Background(), "apply")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer mut.Cancel()
+
+			var owner profile.StreamOwner = m
+			if !manual {
+				owner = m.RunningOnly()
+			}
+
+			_, out := profile.ApplyCapture(context.Background(), mut, "cam", cfg, owner)
+			if out.Attempted || out.Status != profile.StepSkipped {
+				t.Fatalf("outcome = %+v", out)
+			}
+
+			if manual {
+				waitState(t, p, preview.StateStreaming)
+
+				return
+			}
+
+			if st, _ := p.State(); st != preview.StateBusy {
+				t.Fatalf("state = %v, want it left busy", st)
+			}
+		})
+	}
+}
+
+func waitState(t *testing.T, p *preview.Pipeline, want preview.State) {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Second)
+
+	for {
+		st, detail := p.State()
+		if st == want {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("state = %v (%s), want %v", st, detail, want)
+		}
+
+		time.Sleep(5 * time.Millisecond)
 	}
 }

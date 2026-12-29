@@ -173,6 +173,18 @@ func (m *Manager) SuspendForReconfigure(ctx context.Context, key string) (
 	return m.suspend(ctx, key, true)
 }
 
+// RestartFailed implements profile.FailedPreviewRestarter: it restarts the
+// device's preview with cfg if that preview has failed. RunningOwner leaves it
+// out on purpose.
+func (m *Manager) RestartFailed(ctx context.Context, key string, cfg domain.CaptureConfig) error {
+	p := m.Lookup(key)
+	if p == nil {
+		return nil
+	}
+
+	return p.restartFailed(ctx, cfg)
+}
+
 // RunningOnly is the manager as the stream owner for applies nobody asked for:
 // it leaves a failed preview alone, since that one is restarted by hand only.
 func (m *Manager) RunningOnly() RunningOwner {

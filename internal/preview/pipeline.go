@@ -61,6 +61,11 @@ func (s State) String() string {
 	}
 }
 
+// failed reports a state that only a restart leaves.
+func (s State) failed() bool {
+	return s == StateUnsupported || s == StateBusy || s == StateError
+}
+
 // Event is one preview update for the UI. Img is the latest decoded image
 // (nil unless Streaming/Frozen). Published images are IMMUTABLE snapshots:
 // the pipeline never mutates or reuses their backing memory after
@@ -565,7 +570,7 @@ func (p *Pipeline) suspend(ctx context.Context, key string, failedToo bool) (
 		return nil, false, err
 	}
 
-	failed := p.state == StateUnsupported || p.state == StateBusy || p.state == StateError
+	failed := p.state.failed()
 
 	if (failed && !failedToo) || (!failed && (!p.active || p.stream == nil)) {
 		p.mu.Unlock()
@@ -614,6 +619,21 @@ func (p *Pipeline) resume(ctx context.Context, cfg domain.CaptureConfig) error {
 	}
 
 	return err
+}
+
+// restartFailed starts a failed preview again with cfg and leaves any other one
+// alone.
+func (p *Pipeline) restartFailed(ctx context.Context, cfg domain.CaptureConfig) error {
+	if st, _ := p.State(); !st.failed() {
+		return nil
+	}
+
+	resume, owned, err := p.suspend(ctx, p.key, true)
+	if err != nil || !owned {
+		return err
+	}
+
+	return resume(ctx, cfg)
 }
 
 // lockOpened takes p.mu once no open is in flight. It waits without the lock,

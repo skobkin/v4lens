@@ -114,6 +114,13 @@ type StreamOwner interface {
 		resume func(ctx context.Context, newCfg domain.CaptureConfig) error, owned bool, err error)
 }
 
+// FailedPreviewRestarter is implemented by the StreamOwner of applies the user
+// asked for: those restart a failed preview even when the device already has the
+// wanted capture configuration. A running preview is left alone.
+type FailedPreviewRestarter interface {
+	RestartFailed(ctx context.Context, key string, cfg domain.CaptureConfig) error
+}
+
 // DefaultRetryPasses bounds the dependency retry: controls that failed
 // because a dependency had not flipped yet are retried after a refresh,
 // at most this many total passes. No rollback, no infinite retry.
@@ -207,7 +214,15 @@ func ApplyCapture(ctx context.Context, mut *device.Mutation, key string, want do
 
 	// Step 2: nothing to do when the device already matches.
 	if want.Equal(current) {
-		return current, CaptureOutcome{Status: StepSkipped, Reason: "capture config already matches"}
+		reason := "capture config already matches"
+
+		if r, ok := owner.(FailedPreviewRestarter); ok {
+			if err := r.RestartFailed(ctx, key, current); err != nil {
+				reason += fmt.Sprintf("; preview restart failed: %v", err)
+			}
+		}
+
+		return current, CaptureOutcome{Status: StepSkipped, Reason: reason}
 	}
 
 	// Step 3: suspend our own preview before the format transaction.
