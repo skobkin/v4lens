@@ -212,3 +212,64 @@ func TestDefaultApplyAfterADeleteAheadOfItOnlyRefreshes(t *testing.T) {
 		t.Fatalf("applying %t, events %v", a.Applying(testKey), got)
 	}
 }
+
+// Following a renamed or deleted profile is not a pick of the user, so it must
+// not outrank an apply asked for before it.
+func TestDefaultApplyBehindARenameOrDeleteBecomesCurrent(t *testing.T) {
+	for name, begin := range map[string]func(a *App) func() error{
+		"rename": func(a *App) func() error { return a.BeginRename(testKey, "Desk", "Work") },
+		"delete": func(a *App) func() error { return a.BeginDelete(testKey, "Desk") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, _ := hookApp(t, nil)
+
+			for _, p := range []string{"Desk", "Night"} {
+				if _, err := a.SaveProfile(testKey, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := a.SetDefaultProfile(testKey, "Night"); err != nil {
+				t.Fatal(err)
+			}
+
+			a.SetCurrentProfile(testKey, "Desk")
+
+			// The ticket is taken before the change runs, as for a default apply
+			// reserved while the change waits.
+			change := begin(a)
+			apply := a.BeginApply(testKey, "Night")
+
+			if err := change(); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := apply(); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := a.CurrentProfile(testKey); got != "Night" {
+				t.Fatalf("current = %q", got)
+			}
+		})
+	}
+}
+
+// A profile picked while the rename or delete ran stays current.
+func TestFollowingARenameKeepsALaterPick(t *testing.T) {
+	a, _, _ := hookApp(t, nil)
+
+	a.SetCurrentProfile(testKey, "Desk")
+	a.followCurrent(testKey, "Desk", "Work")
+
+	if got := a.CurrentProfile(testKey); got != "Work" {
+		t.Fatalf("current = %q, want the new name", got)
+	}
+
+	a.SetCurrentProfile(testKey, "Night")
+	a.followCurrent(testKey, "Work", "Office")
+
+	if got := a.CurrentProfile(testKey); got != "Night" {
+		t.Fatalf("current = %q, want the later pick", got)
+	}
+}

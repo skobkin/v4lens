@@ -214,6 +214,15 @@ func (m *MainWindow) showCurrentProfile() {
 	m.updateDefaultMark()
 }
 
+// followCurrentProfile is showCurrentProfile after a rename or delete of the
+// selected profile, which the app has followed already. It is not a pick.
+func (m *MainWindow) followCurrentProfile() {
+	m.showCurrentProfile()
+	m.updateActions()
+	m.refreshProfiles()
+	m.updateFooter()
+}
+
 // setProfile selects a profile of the selected device without applying it.
 func (m *MainWindow) setProfile(name string) {
 	m.profileName = name

@@ -262,3 +262,31 @@ func TestApplyAskedForAfterADeleteSaysItIsGone(t *testing.T) {
 		t.Fatalf("dialog %q", got)
 	}
 }
+
+// Only the user picking another profile outranks a Save As; a rename or delete
+// finishing ahead of it does not.
+func TestSaveAsBehindARenameOrDeleteIsSelected(t *testing.T) {
+	for name, change := range map[string]func(r *controlRig, t *testing.T){
+		"rename": func(r *controlRig, t *testing.T) { r.renameTo(t, "Moved") },
+		"delete": (*controlRig).deleteSelected,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := threeProfiles(t)
+			key := r.m.selected
+			release := r.cams[0].hold(t)
+
+			r.m.profileSel.SetSelected("P1")
+			r.until("P1 writes", func() bool { return r.cams[0].writes(idBright) == 1 })
+			change(r, t)
+			r.saveAsName("New")
+			r.drain(100 * time.Millisecond)
+			release()
+			r.until("saved", func() bool { return r.a.ProfileExists(key, "New") })
+			r.drain(400 * time.Millisecond)
+
+			if !r.shows("New") || r.a.CurrentProfile(key) != "New" {
+				t.Fatalf("selector %q, current %q", r.m.profileSel.Selected, r.a.CurrentProfile(key))
+			}
+		})
+	}
+}

@@ -248,7 +248,7 @@ func (p *profileActions) askRename(key, old, typed, problem string) {
 				case err != nil:
 					m.reportError(key, err, true)
 				case key == m.selected && m.profileName == old:
-					m.setProfile(name)
+					m.followCurrentProfile()
 				}
 
 				m.refreshProfiles()
@@ -318,7 +318,7 @@ func (p *profileActions) remove() {
 				case err != nil:
 					m.reportError(key, err, true)
 				case key == m.selected && m.profileName == name:
-					m.setProfile("")
+					m.followCurrentProfile()
 				}
 
 				m.refreshProfiles()

@@ -794,6 +794,18 @@ func (a *App) SetCurrentProfile(key, name string) {
 	a.picks[key]++
 }
 
+// followCurrent moves the current profile from was to now after a rename or
+// delete, unless another became current meanwhile. Unlike SetCurrentProfile
+// this is no pick: what was asked for before still becomes current.
+func (a *App) followCurrent(key, was, now string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.current[key] == was {
+		a.current[key] = now
+	}
+}
+
 // noteApplied records an apply that reached the device, unless a profile was
 // chosen since the apply was asked for.
 func (a *App) noteApplied(res profile.ApplyResult, picks uint64) {

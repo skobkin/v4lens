@@ -231,14 +231,15 @@ func (a *App) deleteProfile(key, name string) error {
 	// Asked before deleting: afterwards neither name leads to a file.
 	wasDefault := a.isDefault(key, name)
 
-	wasCurrent := a.isCurrent(key, name)
+	current := a.CurrentProfile(key)
+	wasCurrent := a.isSame(key, current, name)
 
 	if err := a.opts.Profiles.Delete(key, name); err != nil {
 		return err
 	}
 
 	if wasCurrent {
-		a.SetCurrentProfile(key, "")
+		a.followCurrent(key, current, "")
 	}
 
 	if !wasDefault {
@@ -257,14 +258,15 @@ func (a *App) RenameProfile(key, oldName, newName string) error {
 func (a *App) renameProfile(key, oldName, newName string) error {
 	wasDefault := a.isDefault(key, oldName)
 
-	wasCurrent := a.isCurrent(key, oldName)
+	current := a.CurrentProfile(key)
+	wasCurrent := a.isSame(key, current, oldName)
 
 	if err := a.opts.Profiles.Rename(key, oldName, newName); err != nil {
 		return err
 	}
 
 	if wasCurrent {
-		a.SetCurrentProfile(key, newName)
+		a.followCurrent(key, current, newName)
 	}
 
 	if !wasDefault {
@@ -277,16 +279,11 @@ func (a *App) renameProfile(key, oldName, newName string) error {
 // isDefault reports whether the device default leads to the same file as
 // name; an earlier version may have recorded it under another spelling.
 func (a *App) isDefault(key, name string) bool {
-	def := a.DefaultProfile(key)
-
-	return def != "" && a.opts.Profiles.SameProfile(key, def, name)
+	return a.isSame(key, a.DefaultProfile(key), name)
 }
 
-// isCurrent reports whether the current profile leads to the same file as
-// name.
-func (a *App) isCurrent(key, name string) bool {
-	current := a.CurrentProfile(key)
-
+// isSame reports whether current is set and leads to the same file as name.
+func (a *App) isSame(key, current, name string) bool {
 	return current != "" && a.opts.Profiles.SameProfile(key, current, name)
 }
 
