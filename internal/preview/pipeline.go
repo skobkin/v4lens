@@ -490,8 +490,6 @@ func (p *Pipeline) failGeneration(gen int, state State, detail string) bool {
 }
 
 // renderLoop republishes the newest frame at the render ceiling (~30 fps).
-// The generation check keeps a tick already in flight when its generation
-// is suspended from emitting a stale Streaming event after the Frozen one.
 func (p *Pipeline) renderLoop(gen int, stop chan struct{}) {
 	ticker := time.NewTicker(p.renderEvery)
 	defer ticker.Stop()
@@ -507,31 +505,40 @@ func (p *Pipeline) renderLoop(gen int, stop chan struct{}) {
 
 			return
 		case <-ticker.C:
-			p.mu.Lock()
-			stale := gen != p.gen
-			failed := p.state != StateStreaming
-			p.mu.Unlock()
-
-			if stale {
+			if !p.renderLatest(gen, &lastSeq) {
 				return
 			}
-
-			// A last frame must not repaint a failed preview as live.
-			if failed {
-				continue
-			}
-
-			pf := p.latest.Load()
-
-			if pf == nil || pf.seq == lastSeq {
-				continue
-			}
-
-			lastSeq = pf.seq
-
-			p.emit(Event{State: StateStreaming, Img: pf.img, Seq: pf.seq, Layout: pf.layout})
 		}
 	}
+}
+
+// renderLatest emits the newest frame unless it was shown already; false means
+// that the generation is over. The state is checked and the event emitted under
+// one lock: the events of a failure or suspend follow their state change, so no
+// Streaming event can come after them.
+func (p *Pipeline) renderLatest(gen int, lastSeq *uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if gen != p.gen {
+		return false
+	}
+
+	// A last frame must not repaint a failed preview as live.
+	if p.state != StateStreaming {
+		return true
+	}
+
+	pf := p.latest.Load()
+	if pf == nil || pf.seq == *lastSeq {
+		return true
+	}
+
+	*lastSeq = pf.seq
+
+	p.emit(Event{State: StateStreaming, Img: pf.img, Seq: pf.seq, Layout: pf.layout})
+
+	return true
 }
 
 // SuspendForReconfigure releases the stream for a format transaction,
