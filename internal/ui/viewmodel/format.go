@@ -341,12 +341,13 @@ func (vm *FormatVM) FitInterval(caps []domain.IntervalCap) bool {
 	bestDiff := math.Inf(1)
 
 	for _, iv := range candidateIntervals(caps, want) {
-		if SameRate(iv, want) {
+		if want.Valid() && SameRate(iv, want) {
 			return false
 		}
 
 		diff := math.Abs(fps(iv) - fps(want))
-		if diff < bestDiff || (diff == bestDiff && fps(iv) > fps(*best)) {
+		// An unusable staged interval has no finite distance to anything.
+		if best == nil || diff < bestDiff || (diff == bestDiff && fps(iv) > fps(*best)) {
 			best, bestDiff = &iv, diff
 		}
 	}
@@ -380,6 +381,8 @@ func candidateIntervals(caps []domain.IntervalCap, want domain.FrameInterval) []
 			}
 
 			switch {
+			case !want.Valid():
+				add(fast)
 			case fps(want) < fps(slow):
 				add(slow)
 			case fps(want) > fps(fast):

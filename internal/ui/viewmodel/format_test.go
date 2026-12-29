@@ -2,6 +2,7 @@ package viewmodel
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -344,6 +345,34 @@ func TestFormatVMFitInterval(t *testing.T) {
 				t.Fatalf("changed = %v", changed)
 			}
 		})
+	}
+}
+
+// A driver may report an active interval with a zero part. Fitting must not
+// crash on it and has to end on a rate the device offers.
+func TestFormatVMFitIntervalReplacesAnUnusableActiveOne(t *testing.T) {
+	slow, fast := domain.FrameInterval{Num: 1, Den: 15}, domain.FrameInterval{Num: 1, Den: 30}
+
+	for kind, limits := range map[string]domain.IntervalCap{
+		"discrete": {Type: domain.IntervalDiscrete, Discrete: []domain.FrameInterval{slow, fast}},
+		"range":    {Type: domain.IntervalStepwise, Min: fast, Max: slow},
+	} {
+		for _, bad := range []domain.FrameInterval{{Num: 0, Den: 1}, {Num: 1, Den: 0}, {Num: 0, Den: 0}} {
+			t.Run(fmt.Sprintf("%s %d of %d", kind, bad.Num, bad.Den), func(t *testing.T) {
+				inputs, formats, active := testCaps()
+				active.Interval = &bad
+
+				vm := NewFormatVM(inputs, formats, active, true, nil, nil)
+
+				if !vm.FitInterval([]domain.IntervalCap{limits}) {
+					t.Fatal("the unusable interval was kept")
+				}
+
+				if got := *vm.Staged().Interval; got != slow && got != fast {
+					t.Fatalf("fitted %v, want an offered interval", got)
+				}
+			})
+		}
 	}
 }
 
