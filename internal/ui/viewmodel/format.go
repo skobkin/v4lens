@@ -321,9 +321,10 @@ func FPSLabel(iv domain.FrameInterval) string {
 	return fmt.Sprintf("%.2f fps", rate)
 }
 
-// SameRate reports whether two valid intervals describe the same frame rate.
+// SameRate reports whether two intervals describe the same frame rate; one with
+// a zero part describes none.
 func SameRate(a, b domain.FrameInterval) bool {
-	return uint64(a.Num)*uint64(b.Den) == uint64(b.Num)*uint64(a.Den)
+	return a.Valid() && b.Valid() && uint64(a.Num)*uint64(b.Den) == uint64(b.Num)*uint64(a.Den)
 }
 
 // FitInterval moves an unsupported staged frame rate to the nearest one caps
@@ -341,7 +342,7 @@ func (vm *FormatVM) FitInterval(caps []domain.IntervalCap) bool {
 	bestDiff := math.Inf(1)
 
 	for _, iv := range candidateIntervals(caps, want) {
-		if want.Valid() && SameRate(iv, want) {
+		if SameRate(iv, want) {
 			return false
 		}
 

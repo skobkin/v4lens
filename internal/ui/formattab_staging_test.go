@@ -783,3 +783,18 @@ func TestFormatTabApplyFailureShownOnce(t *testing.T) {
 		})
 	}
 }
+
+// A driver may report 0/0 as its current rate, which is none of those offered.
+func TestFormatTabUnusableActiveRateIsNotShownAsAnOfferedOne(t *testing.T) {
+	r := newRateRig(t, map[uint32][]domain.IntervalCap{1280: discreteRates(60, 30)})
+	r.q.expect()
+
+	active := activeUYVY()
+	active.Interval = &domain.FrameInterval{}
+	r.tab.SetSnapshot(oneInput, twoFormats, active)
+	r.q.expect()
+
+	if r.tab.fpsSel.Selected != "" || r.tab.vm.Dirty() {
+		t.Fatalf("picker shows %q, dirty %t", r.tab.fpsSel.Selected, r.tab.vm.Dirty())
+	}
+}
