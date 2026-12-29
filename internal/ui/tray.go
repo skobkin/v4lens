@@ -51,7 +51,16 @@ func (m *MainWindow) rebuildTray() {
 	}
 
 	m.traySig = sig.String()
-	m.tray.SetSystemTrayMenu(menu)
+
+	// Always the same menu: once the tray is up, Fyne publishes the first one
+	// it was given again, which may be after later ones.
+	if m.trayMenu == nil {
+		m.trayMenu = menu
+	} else {
+		m.trayMenu.Items = menu.Items
+	}
+
+	m.tray.SetSystemTrayMenu(m.trayMenu)
 }
 
 func writeMenuSignature(b *strings.Builder, menu *fyne.Menu) {

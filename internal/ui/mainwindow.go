@@ -109,7 +109,9 @@ type MainWindow struct {
 	selected     string
 	profileName  string
 	lib          profileLibrary
-	// traySig describes the tray menu last published.
+	// trayMenu is the menu given to the tray; traySig describes it as last
+	// published.
+	trayMenu  *fyne.Menu
 	traySig   string
 	snap      *app.ControlsSnapshot
 	fmtSnap   *app.FormatSnapshot

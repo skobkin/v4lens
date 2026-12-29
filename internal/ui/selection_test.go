@@ -195,6 +195,22 @@ func TestTrayIsRebuiltOnlyForChanges(t *testing.T) {
 	}
 }
 
+// Once the tray is up Fyne publishes the first menu it was given again, which
+// may be after the cameras were found.
+func TestFirstTrayMenuFollowsLaterOnes(t *testing.T) {
+	f := newUIFixture(t)
+	tray := &fakeTray{}
+	f.window.tray = tray
+
+	f.window.rebuildTray()
+	f.window.onEvent(f.deviceEvent())
+
+	first := tray.menus[0]
+	if !slices.ContainsFunc(first.Items, func(it *fyne.MenuItem) bool { return it.Label == "Synthetic Cam 4K" }) {
+		t.Fatalf("the first menu lacks the camera: %+v", first.Items)
+	}
+}
+
 // Older versions recorded names with leading or trailing "-" and "." that the
 // file name lost.
 func TestOldNameOfADefaultShowsAsListed(t *testing.T) {
