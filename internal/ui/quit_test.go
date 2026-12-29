@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+
+	"git.skobk.in/skobkin/v4lens/internal/platform"
 )
 
 // quitApp records that the application was told to quit.
@@ -83,5 +85,46 @@ func TestQuitWaitsForAQueuedRename(t *testing.T) {
 
 	if !r.a.ProfileExists(r.m.selected, "Work") {
 		t.Fatal("not renamed")
+	}
+}
+
+func TestQuitWaitsForATraySetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		toggle func(m *MainWindow)
+		saved  func(m *MainWindow) bool
+	}{
+		"apply on start": {
+			(*MainWindow).toggleApplyOnStart,
+			func(m *MainWindow) bool { return m.app.Prefs().ApplyOnStart },
+		},
+		"start with system": {
+			(*MainWindow).toggleAutostart,
+			func(m *MainWindow) bool { return platform.AutostartEnabled(m.dirs) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newControlRig(t, rigCamera("Cam A"))
+			app := &quitApp{App: r.m.fa}
+			r.m.fa = app
+
+			var jobs []func()
+
+			before := tc.saved(r.m)
+			r.m.files = func(job func()) { jobs = append(jobs, job) }
+
+			tc.toggle(r.m)
+			r.m.quit()
+
+			if app.quits != 0 {
+				t.Fatal("quit without waiting")
+			}
+
+			jobs[0]()
+			r.until("the application quits", func() bool { return app.quits == 1 })
+
+			if tc.saved(r.m) == before {
+				t.Fatal("the setting was lost")
+			}
+		})
 	}
 }

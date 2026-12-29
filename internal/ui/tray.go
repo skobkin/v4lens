@@ -208,10 +208,14 @@ func (m *MainWindow) toggleAutostart() {
 	m.clearMessage()
 	m.updateFooter()
 
+	end := m.beginWork()
+
 	m.files(func() {
 		err := setAutostart(m.dirs, !platform.AutostartEnabled(m.dirs))
 
 		m.dispatch(func() {
+			defer end()
+
 			if err != nil {
 				m.reportError("", err, true)
 			}
@@ -225,10 +229,14 @@ func (m *MainWindow) toggleApplyOnStart() {
 	m.clearMessage()
 	m.updateFooter()
 
+	end := m.beginWork()
+
 	m.files(func() {
 		err := m.app.ChangePrefs(func(prefs *config.Prefs) { prefs.ApplyOnStart = !prefs.ApplyOnStart })
 
 		m.dispatch(func() {
+			defer end()
+
 			if err != nil {
 				m.reportError("", err, true)
 			}
