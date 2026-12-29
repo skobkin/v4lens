@@ -294,3 +294,23 @@ func TestAProblemOfAnotherCameraWhileHiddenReachesTheFooter(t *testing.T) {
 		t.Fatalf("footer = %q", r.m.footerMsg.Text)
 	}
 }
+
+// The user asked for the apply, so leaving the camera must not hide its failure.
+func TestAFormatApplyFailureIsShownAfterACameraSwitch(t *testing.T) {
+	r := newControlRig(t, rigCamera("Cam A"), rigCamera("Cam B"))
+	release := make(chan struct{})
+	r.m.format.Apply = func(string, domain.CaptureConfig) (domain.CaptureConfig, error) {
+		<-release
+
+		return domain.CaptureConfig{}, errInjected
+	}
+
+	r.m.format.onApply()
+	r.m.selectDevice(r.keyOf(1))
+	close(release)
+	r.until("the failure is shown", func() bool { return dialogs(r.m) == 1 })
+
+	if got := r.m.footerMsg.Text; !strings.HasPrefix(got, "Cam A: ") || !strings.Contains(got, errInjected.Error()) {
+		t.Fatalf("footer = %q", got)
+	}
+}
