@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -204,5 +205,42 @@ func TestSaveWithUnreadableFormat(t *testing.T) {
 
 	if capture("Desk") == nil || capture("Other") != nil {
 		t.Fatal("unsupported format changed the capture sections")
+	}
+}
+
+// A format applied after Save was asked for must not end up in the profile.
+func TestSaveIsNotOvertakenByALaterFormatApply(t *testing.T) {
+	a, h, _ := hookApp(t, nil)
+
+	save, _ := a.BeginSave(testKey, "Desk")
+	applied := make(chan error, 1)
+
+	go func() {
+		_, err := a.ApplyFormat(testKey, domain.CaptureConfig{FourCC: "UYVY", Width: 640, Height: 480})
+		applied <- err
+	}()
+
+	// Long enough for an apply that does not wait to reach the device.
+	time.Sleep(50 * time.Millisecond)
+
+	if _, err := save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := await(t, applied, "format apply"); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := a.ProfileStore().Load(testKey, "Desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if p.Capture == nil || p.Capture.Width != 1280 {
+		t.Fatalf("saved capture = %+v", p.Capture)
+	}
+
+	if cfg, err := h.ActiveCaptureConfig(context.Background()); err != nil || cfg.Width != 640 {
+		t.Fatalf("active = %+v, %v", cfg, err)
 	}
 }

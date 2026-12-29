@@ -166,7 +166,7 @@ Recommended sequence:
 9. read back relevant effective values;
 10. produce `ApplyResult` and dirty-state comparison. Each control has one final outcome; one that still fails and is inactive counts as skipped, not failed.
 
-Applies, saves, renames and deletes of one device's profiles run in the order they were requested. The outcome of an apply does not change the selected profile when the user has picked another one since.
+Applies, saves, renames and deletes of one device's profiles, and its format applies, run in the order they were requested. The outcome of an apply does not change the selected profile when the user has picked another one since.
 
 Do not loop indefinitely. Do not implement aggressive retry. Do not roll back successful settings because another setting failed.
 

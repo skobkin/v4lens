@@ -2,11 +2,11 @@ package app
 
 import "git.skobk.in/skobkin/v4lens/internal/profile"
 
-// Applies, saves, renames and deletes of one device run in the order they were
-// asked for: a save reads what the earlier applies left, no later apply changes
-// it meanwhile, and a profile file is not moved or removed under any of them.
-// Each takes its place in the line when it is asked for, so the
-// caller's goroutines cannot reorder them.
+// Applies (of profiles and formats), saves, renames and deletes of one device
+// run in the order they were asked for: a save reads what the earlier applies
+// left, no later apply changes it meanwhile, and a profile file is not moved or
+// removed under any of them. Each takes its place in the line when it is asked
+// for, so the caller's goroutines cannot reorder them.
 
 // reserve takes the next place in the device's line. wait returns when the
 // places before it are left, or when the app stops.

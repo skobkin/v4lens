@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"git.skobk.in/skobkin/v4lens/internal/device"
 	"git.skobk.in/skobkin/v4lens/internal/domain"
@@ -44,8 +45,16 @@ func (a *App) Refresh(key string) {
 // mutation — the same engine path profile capture applies use, including
 // StreamOwner suspend/resume. EBUSY from an external owner surfaces as a
 // wrapped domain.ErrBusy. The UI refreshes from the published snapshots
-// afterwards, never from the staged intent.
+// afterwards, never from the staged intent. It takes its turn among the
+// device's profile applies and saves (see queue.go).
 func (a *App) ApplyFormat(key string, cfg domain.CaptureConfig) (domain.CaptureConfig, error) {
+	wait, done := a.reserve(key)
+
+	leave := sync.OnceFunc(done)
+	defer leave()
+
+	wait()
+
 	sess, err := a.sessionFor(key)
 	if err != nil {
 		return domain.CaptureConfig{}, err
@@ -65,6 +74,7 @@ func (a *App) ApplyFormat(key string, cfg domain.CaptureConfig) (domain.CaptureC
 	a.noteCaptureOutcome(key, out)
 
 	mut.Finish(nil)
+	leave()
 
 	// Refresh even after a failure: the transaction may have got part way.
 	a.refreshSnapshots(key)
